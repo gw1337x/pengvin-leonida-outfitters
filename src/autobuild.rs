@@ -254,6 +254,7 @@ fn monitor_pipes(
     let mut err_buf = Vec::with_capacity(512);
     let mut err_tail: VecDeque<String> = VecDeque::with_capacity(MAX_TAIL_LINES);
     let mut stores_toast_sent = false;
+    let mut saw_ready = false;
     let mut tmp = [0u8; 4096];
 
     while (out_open || err_open) && !cancel.load(Ordering::Acquire) {
@@ -310,16 +311,20 @@ fn monitor_pipes(
                                     }
                                     cv.notify_all();
                                 }
-                            } else if (line.starts_with("BUILD DONE:")
+                            } else if line.starts_with("BUILD DONE:")
                                 || line.starts_with("Ready!")
-                                || line.starts_with("STOPPED:"))
-                                && let Ok(mut st) = lock.lock()
+                                || line.starts_with("STOPPED:")
                             {
-                                st.push_log(
-                                    LogLevel::Info,
-                                    format!("Leonida Outfitters [build]: {line}"),
-                                );
-                                cv.notify_all();
+                                if line.starts_with("Ready!") {
+                                    saw_ready = true;
+                                }
+                                if let Ok(mut st) = lock.lock() {
+                                    st.push_log(
+                                        LogLevel::Info,
+                                        format!("Leonida Outfitters [build]: {line}"),
+                                    );
+                                    cv.notify_all();
+                                }
                             }
                         });
                     }
@@ -349,6 +354,9 @@ fn monitor_pipes(
     }
 
     flush_tail(&mut out_buf, |line| {
+        if line.starts_with("Ready!") {
+            saw_ready = true;
+        }
         if let Ok(mut st) = lock.lock() {
             st.push_log(LogLevel::Info, format!("Leonida Outfitters [build]: {line}"));
         }
@@ -369,7 +377,7 @@ fn monitor_pipes(
     }
 
     match discover_built_pack(data_dir, mod_dir) {
-        Ok(Some(built)) if built.meta.edition == edition => {
+        Ok(Some(built)) if saw_ready && built.meta.edition == edition => {
             if let Ok(mut st) = lock.lock() {
                 st.push_log(
                     LogLevel::Info,
@@ -397,13 +405,17 @@ fn monitor_pipes(
                         format!("Leonida Outfitters [build stderr]: {line}"),
                     );
                 }
-                let reason = match other {
-                    Ok(Some(b)) => format!(
-                        "built edition '{}' did not match requested '{edition}'",
-                        b.meta.edition
-                    ),
-                    Ok(None) => "pack output directory was not produced".to_owned(),
-                    Err(e) => e,
+                let reason = if !saw_ready {
+                    "builder exited before completing (see stderr above)".to_owned()
+                } else {
+                    match other {
+                        Ok(Some(b)) => format!(
+                            "built edition '{}' did not match requested '{edition}'",
+                            b.meta.edition
+                        ),
+                        Ok(None) => "pack output directory was not produced".to_owned(),
+                        Err(e) => e,
+                    }
                 };
                 st.push_log(
                     LogLevel::Error,

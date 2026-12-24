@@ -135,7 +135,7 @@ def atomic_swap_dir(staging: Path, dest: Path) -> None:
         dest.rename(backup)
     try:
         staging.rename(dest)
-    except Exception:
+    except BaseException:
         if backup.exists() and not dest.exists():
             backup.rename(dest)
         raise

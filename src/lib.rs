@@ -31,11 +31,142 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 use crate::archives::ActiveArchives;
 use crate::autobuild::{AutoBuilder, WaitOutcome};
 use crate::bridge::NativeBridge;
-use crate::pack::{EDITION_CHOICES, discover_built_pack};
+use crate::pack::{BuiltPack, EDITION_CHOICES, discover_built_pack};
 
 const SUPPORTED_TITLE_TIMESTAMP: u32 = 1_794_606_036;
 const SUPPORTED_TITLE_IMAGE_SIZE: u32 = 0x0B06_D000;
 const AUTO_BUILD_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Returns the `EDITION_CHOICES` index matching an existing valid pack so upgrading users
+/// with no saved `edition` setting keep their already-built edition instead of triggering
+/// an unwanted rebuild. New installs default to index `0` (`immersive-menu`).
+fn default_edition_index(discovered: &Result<Option<BuiltPack>, String>) -> u32 {
+    if let Ok(Some(built)) = discovered
+        && let Some(idx) = EDITION_CHOICES.iter().position(|&e| e == built.meta.edition)
+    {
+        return idx as u32;
+    }
+    0
+}
+
+enum BuildAttempt<B> {
+    Succeeded,
+    ContinueInBackground(B),
+    Failed,
+    Unavailable,
+}
+
+struct StartupResolution<B> {
+    pack_to_mount: Option<BuiltPack>,
+    auto_builder: Option<B>,
+    startup_notice: Option<String>,
+    built_just_now: bool,
+}
+
+fn resolve_startup_pack<B, Discover, RunBuild>(
+    title_supported: bool,
+    wanted_edition: &str,
+    auto_build_enabled: bool,
+    initial_discovered: Result<Option<BuiltPack>, String>,
+    mut discover: Discover,
+    run_build: RunBuild,
+) -> StartupResolution<B>
+where
+    Discover: FnMut() -> Result<Option<BuiltPack>, String>,
+    RunBuild: FnOnce(&Result<Option<BuiltPack>, String>) -> BuildAttempt<B>,
+{
+    if !title_supported {
+        return StartupResolution {
+            pack_to_mount: None,
+            auto_builder: None,
+            startup_notice: Some("Leonida Outfitters: unsupported title build".to_owned()),
+            built_just_now: false,
+        };
+    }
+
+    let needs_build = match &initial_discovered {
+        Ok(Some(built)) => auto_build_enabled && built.meta.edition != wanted_edition,
+        Ok(None) | Err(_) => true,
+    };
+
+    if !needs_build {
+        return StartupResolution {
+            pack_to_mount: initial_discovered.ok().flatten(),
+            auto_builder: None,
+            startup_notice: None,
+            built_just_now: false,
+        };
+    }
+
+    if !auto_build_enabled {
+        return StartupResolution {
+            pack_to_mount: None,
+            auto_builder: None,
+            startup_notice: Some(
+                "Leonida Outfitters: run build-pack.py once (see README)".to_owned(),
+            ),
+            built_just_now: false,
+        };
+    }
+
+    match run_build(&initial_discovered) {
+        BuildAttempt::Succeeded => match discover() {
+            Ok(Some(pack)) => StartupResolution {
+                pack_to_mount: Some(pack),
+                auto_builder: None,
+                startup_notice: None,
+                built_just_now: true,
+            },
+            Ok(None) | Err(_) => StartupResolution {
+                pack_to_mount: None,
+                auto_builder: None,
+                startup_notice: Some(
+                    "Leonida Outfitters: pack build failed (check mod log)".to_owned(),
+                ),
+                built_just_now: false,
+            },
+        },
+        BuildAttempt::ContinueInBackground(builder) => StartupResolution {
+            // Skip mounting while a background build may atomically swap `built/`.
+            pack_to_mount: None,
+            auto_builder: Some(builder),
+            startup_notice: None,
+            built_just_now: false,
+        },
+        BuildAttempt::Failed => {
+            let fallback = discover().ok().flatten();
+            let notice = match &fallback {
+                Some(existing) => format!(
+                    "Leonida Outfitters: {wanted_edition} build failed; using existing {} pack",
+                    existing.meta.edition
+                ),
+                None => "Leonida Outfitters: pack build failed (check mod log)".to_owned(),
+            };
+            StartupResolution {
+                pack_to_mount: fallback,
+                auto_builder: None,
+                startup_notice: Some(notice),
+                built_just_now: false,
+            }
+        }
+        BuildAttempt::Unavailable => {
+            let fallback = discover().ok().flatten();
+            let notice = match &fallback {
+                Some(existing) => format!(
+                    "Leonida Outfitters: auto-build unavailable; using existing {} pack",
+                    existing.meta.edition
+                ),
+                None => "Leonida Outfitters: run build-pack.py once (see README)".to_owned(),
+            };
+            StartupResolution {
+                pack_to_mount: fallback,
+                auto_builder: None,
+                startup_notice: Some(notice),
+                built_just_now: false,
+            }
+        }
+    }
+}
 
 unsafe extern "C" fn on_open_studio_action(_user: usize, _id: ActionId) {
     let _ = std::panic::catch_unwind(crate::bridge::trigger_choicebox_global);
@@ -67,13 +198,21 @@ impl NativeMod for LeonidaOutfitters {
     const HAS_KEY_LISTENER: bool = true;
 
     fn init(host: Host) -> Result<Self, String> {
+        let data_dir = PathBuf::from(host.data_dir());
+        let mod_dir = PathBuf::from(host.mod_dir());
+
+        // Inspect any existing built pack BEFORE registering `edition` so upgrading users
+        // without a saved `edition` setting keep their existing edition by default.
+        let initial_discovered = discover_built_pack(&data_dir, &mod_dir);
+        let default_edition_idx = default_edition_index(&initial_discovered);
+
         let cfg = host.config();
         let edition_id = cfg.register_choice(
             "edition",
             "Pack Edition",
             "Clothing pack edition to build automatically (takes effect on next launch).",
             EDITION_CHOICES,
-            0,
+            default_edition_idx,
             None,
             0,
         );
@@ -122,40 +261,47 @@ impl NativeMod for LeonidaOutfitters {
         // Read startup-only switches once (avoids mid-scene fiber freezes).
         let wanted_edition = edition_id
             .and_then(|cid| EDITION_CHOICES.get(cfg.get_choice(cid) as usize).copied())
-            .unwrap_or(EDITION_CHOICES[0]);
+            .unwrap_or(EDITION_CHOICES[default_edition_idx as usize]);
         let auto_build_enabled = auto_build_id.is_none_or(|cid| cfg.get_bool(cid));
         let studio_enabled = studio_pages_id.is_none_or(|cid| cfg.get_bool(cid));
         let wo_enabled = world_outfits_id.is_none_or(|cid| cfg.get_bool(cid));
 
-        let data_dir = PathBuf::from(host.data_dir());
-        let mod_dir = PathBuf::from(host.mod_dir());
-
         let mut archives = None;
         let mut bridge = None;
-        let mut auto_builder = None;
-        let mut startup_notice = None;
-        let mut built_just_now = false;
 
         let title_supported = host.title_timestamp() == SUPPORTED_TITLE_TIMESTAMP
             && host.title_image_size() == SUPPORTED_TITLE_IMAGE_SIZE;
 
-        let mut discovered = discover_built_pack(&data_dir, &mod_dir);
-        let needs_build = match &discovered {
-            Ok(Some(built)) => auto_build_enabled && built.meta.edition != wanted_edition,
-            Ok(None) | Err(_) => true,
-        };
+        if !title_supported {
+            let msg = format!(
+                "unsupported title build (timestamp {}, image_size {:#X}; expected 1.0.2.1)",
+                host.title_timestamp(),
+                host.title_image_size()
+            );
+            host.log(LogLevel::Error, &format!("Leonida Outfitters: {msg}"));
+        } else if !auto_build_enabled && matches!(&initial_discovered, Ok(None) | Err(_)) {
+            host.log(
+                LogLevel::Warn,
+                &format!(
+                    "Leonida Outfitters: no built pack in {}/built (auto_build disabled) — run scripts/build-pack.py once",
+                    data_dir.display()
+                ),
+            );
+        }
 
-        if needs_build {
-            if !title_supported {
-                let msg = format!(
-                    "unsupported title build (timestamp {}, image_size {:#X}; expected 1.0.2.1)",
-                    host.title_timestamp(),
-                    host.title_image_size()
-                );
-                host.log(LogLevel::Error, &format!("Leonida Outfitters: {msg}"));
-                startup_notice = Some("Leonida Outfitters: unsupported title build".to_owned());
-            } else if auto_build_enabled {
-                if let Err(ref err) = discovered {
+        let StartupResolution {
+            pack_to_mount,
+            auto_builder,
+            mut startup_notice,
+            built_just_now,
+        } = resolve_startup_pack(
+            title_supported,
+            wanted_edition,
+            auto_build_enabled,
+            initial_discovered,
+            || discover_built_pack(&data_dir, &mod_dir),
+            |initial| {
+                if let Err(err) = initial {
                     host.log(
                         LogLevel::Warn,
                         &format!("Leonida Outfitters: existing pack invalid ({err}); rebuilding"),
@@ -171,19 +317,11 @@ impl NativeMod for LeonidaOutfitters {
                             ),
                         );
                         match builder.wait_with_progress(&host, AUTO_BUILD_WAIT_TIMEOUT) {
-                            WaitOutcome::Succeeded => {
-                                built_just_now = true;
-                                discovered = discover_built_pack(&data_dir, &mod_dir);
-                            }
+                            WaitOutcome::Succeeded => BuildAttempt::Succeeded,
                             WaitOutcome::ContinueInBackground => {
-                                auto_builder = Some(builder);
+                                BuildAttempt::ContinueInBackground(builder)
                             }
-                            WaitOutcome::Failed => {
-                                startup_notice = Some(
-                                    "Leonida Outfitters: pack build failed (check mod log)"
-                                        .to_owned(),
-                                );
-                            }
+                            WaitOutcome::Failed => BuildAttempt::Failed,
                         }
                     }
                     Err(err) => {
@@ -193,29 +331,15 @@ impl NativeMod for LeonidaOutfitters {
                                 "Leonida Outfitters: automatic pack build unavailable ({err}); run scripts/build-pack.py once"
                             ),
                         );
-                        startup_notice = Some(
-                            "Leonida Outfitters: run build-pack.py once (see README)".to_owned(),
-                        );
+                        BuildAttempt::Unavailable
                     }
                 }
-            } else {
-                host.log(
-                    LogLevel::Warn,
-                    &format!(
-                        "Leonida Outfitters: no built pack in {}/built (auto_build disabled) — run scripts/build-pack.py once",
-                        data_dir.display()
-                    ),
-                );
-                startup_notice =
-                    Some("Leonida Outfitters: run build-pack.py once (see README)".to_owned());
-            }
-        }
+            },
+        );
 
-        // Only mount the pack if no background swap is currently replacing `built/`.
-        if auto_builder.is_none()
-            && startup_notice.is_none()
-            && let Ok(Some(built)) = discovered
-        {
+        // Mount either the freshly built pack or a valid existing pack (never during a
+        // background build that could swap `built/` under live overlays).
+        if let Some(built) = pack_to_mount {
             host.log(
                 LogLevel::Info,
                 &format!(
@@ -359,3 +483,144 @@ impl NativeMod for LeonidaOutfitters {
 }
 
 declare_mod!(LeonidaOutfitters);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::{OverlayEntry, PackMeta};
+
+    fn fake_pack(edition: &str) -> BuiltPack {
+        BuiltPack {
+            root: PathBuf::from("/tmp/fake-built"),
+            meta: PackMeta {
+                version: "2.1.1".to_owned(),
+                edition: edition.to_owned(),
+                built_at: "2026-12-24T00:00:00Z".to_owned(),
+            },
+            overlays: vec![OverlayEntry {
+                target: "pack/wardrobe000".to_owned(),
+                source: PathBuf::from("/tmp/fake-built/pack/wardrobe000"),
+                is_dir: true,
+            }],
+            places_file: None,
+        }
+    }
+
+    #[test]
+    fn default_edition_index_preserves_existing_pack_edition() {
+        assert_eq!(default_edition_index(&Ok(None)), 0);
+        assert_eq!(default_edition_index(&Err("corrupt".to_owned())), 0);
+        assert_eq!(
+            default_edition_index(&Ok(Some(fake_pack("immersive-menu")))),
+            0
+        );
+        assert_eq!(
+            default_edition_index(&Ok(Some(fake_pack("wardrobe-studio")))),
+            1
+        );
+        assert_eq!(default_edition_index(&Ok(Some(fake_pack("immersive")))), 2);
+        assert_eq!(default_edition_index(&Ok(Some(fake_pack("unknown")))), 0);
+    }
+
+    #[test]
+    fn upgrading_user_with_existing_edition_mounts_without_rebuilding() {
+        let initial = Ok(Some(fake_pack("wardrobe-studio")));
+        let default_idx = default_edition_index(&initial);
+        assert_eq!(EDITION_CHOICES[default_idx as usize], "wardrobe-studio");
+
+        let mut build_called = false;
+        let res = resolve_startup_pack::<(), _, _>(
+            true,
+            EDITION_CHOICES[default_idx as usize],
+            true,
+            initial,
+            || Ok(Some(fake_pack("wardrobe-studio"))),
+            |_| {
+                build_called = true;
+                BuildAttempt::Succeeded
+            },
+        );
+        assert!(!build_called);
+        assert_eq!(
+            res.pack_to_mount.as_ref().map(|p| p.meta.edition.as_str()),
+            Some("wardrobe-studio")
+        );
+        assert!(res.startup_notice.is_none());
+        assert!(res.auto_builder.is_none());
+        assert!(!res.built_just_now);
+    }
+
+    #[test]
+    fn failed_edition_switch_still_mounts_existing_valid_pack_with_notice() {
+        let res = resolve_startup_pack::<(), _, _>(
+            true,
+            "immersive-menu",
+            true,
+            Ok(Some(fake_pack("wardrobe-studio"))),
+            || Ok(Some(fake_pack("wardrobe-studio"))),
+            |_| BuildAttempt::Failed,
+        );
+        assert_eq!(
+            res.pack_to_mount.as_ref().map(|p| p.meta.edition.as_str()),
+            Some("wardrobe-studio")
+        );
+        let notice = res.startup_notice.as_deref().unwrap_or("");
+        assert!(notice.contains("immersive-menu"));
+        assert!(notice.contains("wardrobe-studio"));
+        assert!(res.auto_builder.is_none());
+    }
+
+    #[test]
+    fn unavailable_autobuild_still_mounts_existing_valid_pack_with_notice() {
+        let res = resolve_startup_pack::<(), _, _>(
+            true,
+            "immersive-menu",
+            true,
+            Ok(Some(fake_pack("wardrobe-studio"))),
+            || Ok(Some(fake_pack("wardrobe-studio"))),
+            |_| BuildAttempt::Unavailable,
+        );
+        assert_eq!(
+            res.pack_to_mount.as_ref().map(|p| p.meta.edition.as_str()),
+            Some("wardrobe-studio")
+        );
+        let notice = res.startup_notice.as_deref().unwrap_or("");
+        assert!(notice.contains("auto-build unavailable"));
+        assert!(notice.contains("wardrobe-studio"));
+        assert!(res.auto_builder.is_none());
+    }
+
+    #[test]
+    fn continue_in_background_skips_mounting_existing_pack() {
+        let res = resolve_startup_pack(
+            true,
+            "immersive-menu",
+            true,
+            Ok(Some(fake_pack("wardrobe-studio"))),
+            || Ok(Some(fake_pack("wardrobe-studio"))),
+            |_| BuildAttempt::ContinueInBackground("bg-handle"),
+        );
+        assert!(res.pack_to_mount.is_none());
+        assert_eq!(res.auto_builder, Some("bg-handle"));
+        assert!(res.startup_notice.is_none());
+    }
+
+    #[test]
+    fn unsupported_title_skips_build_and_mount() {
+        let mut build_called = false;
+        let res = resolve_startup_pack::<(), _, _>(
+            false,
+            "wardrobe-studio",
+            true,
+            Ok(Some(fake_pack("wardrobe-studio"))),
+            || Ok(Some(fake_pack("wardrobe-studio"))),
+            |_| {
+                build_called = true;
+                BuildAttempt::Succeeded
+            },
+        );
+        assert!(!build_called);
+        assert!(res.pack_to_mount.is_none());
+        assert!(res.startup_notice.as_deref().unwrap_or("").contains("unsupported"));
+    }
+}

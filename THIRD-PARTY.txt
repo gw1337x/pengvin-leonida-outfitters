@@ -24,9 +24,10 @@ derives from the following third-party components:
      Copyright (c) 2026 ACDevkit and the Kerosene contributors; full text in
      `licenses/LICENSE-Kerosene.txt` and `worldoutfits/LICENSE-KEROSENE.txt`).
 3. **vicerpf**
-   (built on Linux by `scripts/build-pack.py` at pinned commit
-   `144a3d80cf8a8468e50ae70cc5b759322af81def` with upstream's
-   `wardrobe-studio.patch`)
+   (built for Linux at pinned commit `144a3d80cf8a8468e50ae70cc5b759322af81def`
+   with upstream's `wardrobe-studio.patch`; prebuilt Linux releases bundle the
+   compiled `bin/vicerpf` binary alongside `licenses/LICENSE-vicerpf.txt`, while
+   source builds compile it via `scripts/build-pack.py`)
    - Origin: `https://github.com/0x000NULL/vicerpf` (MIT License, Copyright (c)
      2026 Ethan Aldrich; full text in `licenses/LICENSE-vicerpf.txt`).
 
