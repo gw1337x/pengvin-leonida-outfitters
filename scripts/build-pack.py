@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,7 +37,7 @@ def vicerpf_cache_path(data_dir: Path, patch_path: Path) -> Path:
     return data_dir / "bin" / f"vicerpf-{VICERPF_REV[:10]}-{patch_tag}"
 
 
-def ensure_vicerpf(bin_path: Path, patch_path: Path, explicit: str | None) -> Path:
+def ensure_vicerpf(mod_dir: Path, bin_path: Path, patch_path: Path, explicit: str | None) -> Path:
     if explicit:
         p = Path(explicit).expanduser().resolve()
         if not p.is_file():
@@ -48,6 +49,17 @@ def ensure_vicerpf(bin_path: Path, patch_path: Path, explicit: str | None) -> Pa
         if not p.is_file():
             raise SystemExit(f"error: VICERPF env path not found: {p}")
         return p
+    bundled = mod_dir / "bin" / "vicerpf"
+    if bundled.is_file():
+        if os.access(bundled, os.X_OK):
+            return bundled
+        bin_path.parent.mkdir(parents=True, exist_ok=True)
+        local_copy = bin_path.parent / "vicerpf-bundled"
+        tmp_dst = local_copy.with_suffix(".tmp")
+        shutil.copy2(bundled, tmp_dst)
+        tmp_dst.chmod(0o755)
+        tmp_dst.replace(local_copy)
+        return local_copy
     if bin_path.is_file() and os.access(bin_path, os.X_OK):
         return bin_path
 
@@ -189,11 +201,23 @@ def main() -> None:
     patch_path = mod_dir / "setup" / "tools" / "vicerpf" / "wardrobe-studio.patch"
     bin_path = vicerpf_cache_path(data_dir, patch_path)
 
-    vicerpf_bin = ensure_vicerpf(bin_path, patch_path, args.vicerpf)
+    vicerpf_bin = ensure_vicerpf(mod_dir, bin_path, patch_path, args.vicerpf)
 
     # Run SirReborn's unmodified setup.py build with VICERPF pointing to the Linux binary.
     setup = load_upstream_setup(setup_py)
     setup.VICERPF = str(vicerpf_bin)
+
+    # Skip optional Windows-only wssign.exe work (store signs, backpacks, street bags)
+    # that setup.py builds and discards on Linux when wssign.exe is absent (~9s faster,
+    # byte-identical output archives).
+    setup.STORE_SIGN = ""
+    setup.start_ours = lambda c: setattr(c, "ours", None)
+    setup.bag_models = lambda c, _m: Path(c.B("bag_models.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
+    setup.npc_bags = lambda c, _m: Path(c.B("npc_bags.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
 
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
@@ -212,6 +236,11 @@ def main() -> None:
 
     setup.merge.ASK = setup.merge.ask_options("", "stop")
     setup.merge.ASK_YES = ask_yes
+
+    def on_sigterm(_signum, _frame):
+        raise SystemExit("STOPPED: interrupted by SIGTERM")
+
+    signal.signal(signal.SIGTERM, on_sigterm)
 
     def cleanup_failed_staging() -> None:
         if staging_log.is_file():
@@ -271,7 +300,7 @@ def main() -> None:
     meta_tmp.replace(staging_dir / ".pengvin-pack.json")
 
     atomic_swap_dir(staging_dir, dest_dir)
-    print(f"Ready! Built pack ({args.edition}) at {dest_dir}")
+    print(f"Ready! Built pack ({args.edition}) at {dest_dir}", flush=True)
 
 
 if __name__ == "__main__":

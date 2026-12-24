@@ -55,11 +55,30 @@ PengVIn native mod ABI **1.8**.
 > custom bag archive repacking. `setup.py` degrades gracefully without it on
 > Linux (building the full clothing/salon/tattoo/world-outfit pack cleanly).
 
-## One-Time Local Pack Build
+## Automatic First-Launch Setup (1-Click Prebuilt)
 
-No title files are distributed. After installing this mod in PengVIn, run the
-builder once with your chosen edition (`immersive-menu`, `wardrobe-studio`, or
-`immersive`) — and again after a mod or title update:
+No title files are distributed. When installed via PengVIn's Mod Browser
+(prebuilt release), **no manual terminal setup is required**:
+
+1. Install and enable **Leonida Outfitters** in the PengVIn Launcher → **Mods** tab.
+2. Click **Play**. On first launch (or after switching the **Pack Edition**
+   setting in **Settings → PengVIn → Mods**), a progress window appears while
+   the mod automatically builds your local clothing pack offline using its
+   bundled Linux `bin/vicerpf` binary (~1 min, never modifies your title folder
+   on disk), and then launches straight into the title with Leonida Outfitters
+   already active (no restart required).
+3. If you click **Continue in Background**, the title launches immediately and
+   notifies you once the pack finishes so it activates on your next launch.
+
+Supported editions (configurable in **Settings → PengVIn → Mods → Leonida Outfitters**):
+- `immersive-menu` *(default)* — 530 world outfit pickup spots + full store catalogs + pause-menu Wardrobe Studio pages
+- `wardrobe-studio` — pause-menu Wardrobe Studio pages (Clothes / Salon / Tattoo Parlor)
+- `immersive` — 530 world outfit pickup spots + 60+ stores, salons, and tattoo parlors (no pause-menu pages)
+
+### Manual / Source-Build CLI (Optional)
+
+If you compiled from source without the bundled `bin/vicerpf` binary (or prefer
+building ahead of time from a terminal), run:
 
 ```bash
 python3 ~/.local/share/PengVIn/mods/leonida-outfitters/scripts/build-pack.py \
@@ -67,17 +86,9 @@ python3 ~/.local/share/PengVIn/mods/leonida-outfitters/scripts/build-pack.py \
   --edition immersive-menu
 ```
 
-Supported editions:
-- `immersive-menu` — 530 world outfit pickup spots + full store catalogs + pause-menu Wardrobe Studio pages
-- `wardrobe-studio` — pause-menu Wardrobe Studio pages (Clothes / Salon / Tattoo Parlor)
-- `immersive` — 530 world outfit pickup spots + 60+ stores, salons, and tattoo parlors (no pause-menu pages)
-
-Requirements for the one-time build:
+Requirements for manual source-only builds without bundled `bin/vicerpf`:
 - Python 3.10+ (standard library only)
 - `git` and `cargo` (used once to build and cache the patched MIT `vicerpf`
   tool in `~/.local/share/PengVIn/mods/.pengvin/data/leonida-outfitters/bin/`,
   or pass `--vicerpf /path/to/vicerpf`).
 - Targets title build `1.0.2.1` (`timestamp 1794606036`, image size `0x0B06D000`).
-
-Once built, enable **Leonida Outfitters** in the PengVIn Launcher → **Mods**
-tab and launch the title.

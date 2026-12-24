@@ -7,6 +7,43 @@ use serde::Deserialize;
 
 pub const EXPECTED_PACK_VERSION: &str = "2.1.1";
 pub const SUPPORTED_EDITIONS: &[&str] = &["immersive", "wardrobe-studio", "immersive-menu"];
+/// Config dropdown order (`0` = default `immersive-menu`).
+pub const EDITION_CHOICES: &[&str] = &["immersive-menu", "wardrobe-studio", "immersive"];
+
+/// Returns a locally available `vicerpf` binary (bundled in `<mod_dir>/bin/vicerpf` or cached in
+/// `<data_dir>/bin/vicerpf-*`) so offline auto-building can run without `git`/`cargo`/network.
+pub fn find_local_vicerpf(mod_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
+    let bundled = mod_dir.join("bin").join("vicerpf");
+    if bundled.is_file() {
+        return Some(bundled);
+    }
+    let bin_dir = data_dir.join("bin");
+    if let Ok(entries) = fs::read_dir(&bin_dir) {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("vicerpf-"))
+            })
+            .collect();
+        candidates.sort();
+        if let Some(found) = candidates.pop() {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Parses an upstream `setup.py` step header such as `"== 10. stores: ..."` into `(step, title)`.
+pub fn parse_build_step(line: &str) -> Option<(u32, &str)> {
+    let rest = line.trim().strip_prefix("==")?.trim();
+    let (num_str, title) = rest.split_once('.')?;
+    let step: u32 = num_str.trim().parse().ok()?;
+    Some((step, title.trim()))
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PackMeta {
@@ -373,6 +410,62 @@ assert "invalid choice" in res.stderr
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn find_local_vicerpf_prefers_bundled_binary_and_script_uses_it_offline() {
+        let modd = temp_dir("vp-mod");
+        let data = temp_dir("vp-data");
+        assert!(find_local_vicerpf(&modd, &data).is_none());
+
+        fs::create_dir_all(data.join("bin")).unwrap();
+        let cached = data.join("bin/vicerpf-144a3d80cf-12345678");
+        fs::write(&cached, b"cached").unwrap();
+        assert_eq!(find_local_vicerpf(&modd, &data), Some(cached.clone()));
+
+        fs::create_dir_all(modd.join("bin")).unwrap();
+        let bundled = modd.join("bin/vicerpf");
+        fs::write(&bundled, b"bundled").unwrap();
+        assert_eq!(find_local_vicerpf(&modd, &data), Some(bundled.clone()));
+
+        // Verify scripts/build-pack.py ensure_vicerpf picks bundled binary even when non-executable
+        // (copies to data_dir/bin/vicerpf-bundled with 0755) without needing git or cargo.
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/build-pack.py");
+        let py = r#"
+import importlib.util, os, pathlib, sys
+script, modd, data = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("bp_vp", str(script))
+bp = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = bp
+spec.loader.exec_module(bp)
+os.environ["PATH"] = ""
+got = bp.ensure_vicerpf(modd, data / "bin" / "vicerpf-cache", modd / "missing.patch", None)
+assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
+"#;
+        let out = std::process::Command::new("python3")
+            .args(["-B", "-c", py])
+            .arg(&script)
+            .arg(&modd)
+            .arg(&data)
+            .output()
+            .expect("python3 available");
+        let _ = fs::remove_dir_all(&modd);
+        let _ = fs::remove_dir_all(&data);
+        assert!(
+            out.status.success(),
+            "bundled vicerpf test failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn parse_build_step_recognizes_setup_headings() {
+        assert_eq!(
+            parse_build_step("== 10. stores: racks, prices, names"),
+            Some((10, "stores: racks, prices, names"))
+        );
+        assert_eq!(parse_build_step("== 1. read the game files"), Some((1, "read the game files")));
+        assert_eq!(parse_build_step("  not a heading"), None);
     }
 
     #[test]
