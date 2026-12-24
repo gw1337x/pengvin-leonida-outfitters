@@ -1,0 +1,39 @@
+// Wardrobe Studio: WardrobeStudio.ini beside the .asi. All rights reserved.
+#pragma once
+#include "common.h"
+
+namespace cfg {
+extern bool nativeShopTeleport;
+
+extern bool pages;
+extern bool choiceBox;
+extern bool ownRoom;
+extern int roomBrightness;
+extern bool manyCash;
+extern bool mouseZoom;
+extern bool turnKeysBlock;
+
+extern bool turnKeysGuard;
+
+extern int truekeysArrows;
+
+extern int autoAddPerSecond;
+
+extern bool autoAddEnabled;
+
+extern bool keepVest;
+extern bool takeOffAny;
+extern bool hideBody;
+extern bool noFiller;
+extern bool mannequinHeads;
+extern bool helmetsStay;
+extern bool ownWorn;
+extern bool ringCamera;
+extern bool tattooReplace;
+extern bool keepSaved;
+
+extern bool wearStyle;
+
+extern bool details;
+void load();
+}
