@@ -988,6 +988,14 @@ pub fn trigger_choicebox_global() {
 
 unsafe extern "C" {
     fn lo_tattoo_overlap_count() -> i32;
+    fn lo_set_key_binds(text: *const libc_c_char);
+}
+
+/// Hands the bindings to the C++ side. Call it before [`NativeBridge::init`] starts the scripts.
+pub fn set_key_binds(text: &str) {
+    if let Ok(c) = CString::new(text) {
+        unsafe { lo_set_key_binds(c.as_ptr()) };
+    }
 }
 
 pub fn tattoo_overlap_count() -> i32 {

@@ -15,6 +15,7 @@
 mod archives;
 mod autobuild;
 mod bridge;
+mod keybinds;
 mod overlay;
 mod pack;
 
@@ -31,22 +32,19 @@ use pengvin_mod::{Host, LogLevel, NativeMod, declare_mod};
 use crate::archives::ActiveArchives;
 use crate::autobuild::{AutoBuilder, WaitOutcome};
 use crate::bridge::NativeBridge;
-use crate::pack::{BuiltPack, EDITION_CHOICES, discover_built_pack};
+use crate::pack::{BuiltPack, EDITION_CHOICES, built_edition, discover_built_pack};
 
 const SUPPORTED_TITLE_TIMESTAMP: u32 = 1_794_606_036;
 const SUPPORTED_TITLE_IMAGE_SIZE: u32 = 0x0B06_D000;
 const AUTO_BUILD_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Returns the `EDITION_CHOICES` index matching an existing valid pack so upgrading users
-/// with no saved `edition` setting keep their already-built edition instead of triggering
-/// an unwanted rebuild. New installs default to index `0` (`immersive-menu`).
-fn default_edition_index(discovered: &Result<Option<BuiltPack>, String>) -> u32 {
-    if let Ok(Some(built)) = discovered
-        && let Some(idx) = EDITION_CHOICES.iter().position(|&e| e == built.meta.edition)
-    {
-        return idx as u32;
-    }
-    0
+/// Returns the `EDITION_CHOICES` index of the pack built last, also when it is from an older
+/// version and must be rebuilt, so upgrading users with no saved `edition` setting keep their
+/// edition. New installs default to index `0` (`immersive-menu`).
+fn default_edition_index(built: Option<&str>) -> u32 {
+    built
+        .and_then(|b| EDITION_CHOICES.iter().position(|&e| e == b))
+        .map_or(0, |idx| idx as u32)
 }
 
 enum BuildAttempt<B> {
@@ -204,7 +202,7 @@ impl NativeMod for LeonidaOutfitters {
         // Inspect any existing built pack BEFORE registering `edition` so upgrading users
         // without a saved `edition` setting keep their existing edition by default.
         let initial_discovered = discover_built_pack(&data_dir, &mod_dir);
-        let default_edition_idx = default_edition_index(&initial_discovered);
+        let default_edition_idx = default_edition_index(built_edition(&data_dir).as_deref());
 
         let cfg = host.config();
         let edition_id = cfg.register_choice(
@@ -280,12 +278,16 @@ impl NativeMod for LeonidaOutfitters {
             );
             host.log(LogLevel::Error, &format!("Leonida Outfitters: {msg}"));
         } else if !auto_build_enabled && matches!(&initial_discovered, Ok(None) | Err(_)) {
-            host.log(
-                LogLevel::Warn,
-                &format!(
-                    "Leonida Outfitters: no built pack in {}/built (auto_build disabled) — run scripts/build-pack.py once",
+            let why = match &initial_discovered {
+                Err(e) => e.clone(),
+                Ok(_) => format!(
+                    "no built pack in {}/built — run scripts/build-pack.py once",
                     data_dir.display()
                 ),
+            };
+            host.log(
+                LogLevel::Warn,
+                &format!("Leonida Outfitters: {why} (auto_build disabled)"),
             );
         }
 
@@ -366,6 +368,7 @@ impl NativeMod for LeonidaOutfitters {
                     }
                     if start_wo || start_studio {
                         let state_path = data_dir.join("WorldOutfits.state");
+                        bridge::set_key_binds(&keybinds::active());
                         match NativeBridge::init(
                             &host,
                             &mod_dir,
@@ -508,24 +511,17 @@ mod tests {
 
     #[test]
     fn default_edition_index_preserves_existing_pack_edition() {
-        assert_eq!(default_edition_index(&Ok(None)), 0);
-        assert_eq!(default_edition_index(&Err("corrupt".to_owned())), 0);
-        assert_eq!(
-            default_edition_index(&Ok(Some(fake_pack("immersive-menu")))),
-            0
-        );
-        assert_eq!(
-            default_edition_index(&Ok(Some(fake_pack("wardrobe-studio")))),
-            1
-        );
-        assert_eq!(default_edition_index(&Ok(Some(fake_pack("immersive")))), 2);
-        assert_eq!(default_edition_index(&Ok(Some(fake_pack("unknown")))), 0);
+        assert_eq!(default_edition_index(None), 0);
+        assert_eq!(default_edition_index(Some("unknown-edition")), 0);
+        assert_eq!(default_edition_index(Some("immersive-menu")), 0);
+        assert_eq!(default_edition_index(Some("wardrobe-studio")), 1);
+        assert_eq!(default_edition_index(Some("immersive")), 2);
     }
 
     #[test]
     fn upgrading_user_with_existing_edition_mounts_without_rebuilding() {
         let initial = Ok(Some(fake_pack("wardrobe-studio")));
-        let default_idx = default_edition_index(&initial);
+        let default_idx = default_edition_index(Some("wardrobe-studio"));
         assert_eq!(EDITION_CHOICES[default_idx as usize], "wardrobe-studio");
 
         let mut build_called = false;

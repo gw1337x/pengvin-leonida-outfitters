@@ -49,6 +49,7 @@ namespace {
 lo_host_callbacks_t g_cb{};
 std::string g_mod_dir;
 std::string g_data_dir;
+std::string g_key_binds;
 std::string g_built_dir;
 std::string g_places_path;
 std::string g_state_path;
@@ -485,6 +486,9 @@ bool lo_story_invoke_and_pin(
 uint32_t lo_title_image_size(void) { return g_cb.title_image_size; }
 const char *lo_mod_dir(void) { return g_mod_dir.c_str(); }
 const char *lo_data_dir(void) { return g_data_dir.c_str(); }
+// "ACTION = Key" lines, empty for the built-in keys. Set once, before any script runs.
+void lo_set_key_binds(const char *text) { g_key_binds = text ? text : ""; }
+const char *lo_key_binds(void) { return g_key_binds.c_str(); }
 const char *lo_built_dir(void) { return g_built_dir.c_str(); }
 const char *lo_places_path(void) { return g_places_path.c_str(); }
 const char *lo_state_path(void) { return g_state_path.c_str(); }

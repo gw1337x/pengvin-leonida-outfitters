@@ -50,7 +50,7 @@ void chosen(const Ped& ped, uint64_t array) {
 }
 void LO_MS_ABI onNative(void* call) {
     Ped ped{};
-    bool ours = false;
+    volatile bool ours = false;
     LO_TRY {
         if (!g_off.load(std::memory_order_relaxed)) {
             ours = oursAsks(nativeshop::scriptThread());

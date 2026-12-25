@@ -121,6 +121,16 @@ fn dir_has_any_file(path: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
+/// The edition of the pack in `<data_dir>/built/`, whatever version built it. Only says what the
+/// player had: [`discover_built_pack`] decides whether the pack can be used.
+pub fn built_edition(data_dir: &Path) -> Option<String> {
+    let marker = fs::read_to_string(data_dir.join("built/.pengvin-pack.json")).ok()?;
+    let meta: PackMeta = serde_json::from_str(&marker).ok()?;
+    SUPPORTED_EDITIONS
+        .contains(&meta.edition.as_str())
+        .then_some(meta.edition)
+}
+
 /// Validates `<data_dir>/built/` and collects all overlay entries (rebuilt RPFs +
 /// `pack/wardrobe000`) plus `WorldOutfits_places.txt` (preferring `<data_dir>/built/mods/` over
 /// `<mod_dir>/data/`).
@@ -532,5 +542,20 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
             kinds.contains("{0, 0},") && kinds.lines().count() <= 3,
             "plugin/src/wearkinds.inc in git MUST remain the public stub (LEONIDA_WEARKINDS_INC)"
         );
+    }
+
+    #[test]
+    fn an_older_pack_still_tells_its_edition() {
+        let dir = std::env::temp_dir().join(format!("lo-old-edition-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(built_edition(&dir), None);
+        fs::create_dir_all(dir.join("built")).unwrap();
+        let marker = dir.join("built/.pengvin-pack.json");
+        fs::write(&marker, br#"{"version":"2.1.1","edition":"wardrobe-studio"}"#).unwrap();
+        assert_eq!(built_edition(&dir).as_deref(), Some("wardrobe-studio"));
+        assert!(discover_built_pack(&dir, &dir).is_err());
+        fs::write(&marker, br#"{"version":"2.1.1","edition":"other"}"#).unwrap();
+        assert_eq!(built_edition(&dir), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

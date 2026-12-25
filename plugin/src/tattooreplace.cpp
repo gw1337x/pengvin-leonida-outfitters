@@ -41,7 +41,9 @@ uint64_t g_took = 0;
 constexpr uint64_t kAllGapMs = 500;
 bool g_stale = false;
 
+constexpr bool kListed = kIds[0] != 0;  // false: built with the public stub
 int place(uint32_t item) {
+    if (!kListed) return -1;
     const auto p = std::lower_bound(std::begin(kIds), std::end(kIds), item);
     return p != std::end(kIds) && *p == item ? int(p - kIds) : -1;
 }
@@ -236,7 +238,7 @@ bool covers(uint32_t a, uint32_t b) {
     const std::vector<uint32_t> r = row(a);
     return std::find(r.begin(), r.end(), b) != r.end();
 }
-int count() { return kTattoos; }
+int count() { return kListed ? kTattoos : 0; }
 uint32_t id(int i) { return kIds[i]; }
 bool wears(uint32_t item) { return worn(item); }
 const char* words(uint32_t label) { return text(label); }

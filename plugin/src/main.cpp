@@ -1,6 +1,7 @@
 // Wardrobe Studio: Linux/PengVIn entry wiring (replaces Windows DllMain). All rights reserved.
 #include "autoadd.h"
 #include "bodyhide.h"
+#include "boneguard.h"
 #include "wearany.h"
 #include "choicebox.h"
 #include "common.h"
@@ -105,6 +106,7 @@ extern "C" void lo_studio_register_scripts(void) {
 
 extern "C" void lo_studio_on_shutdown(void) {
     ownedindex::onUnload(false);
+    boneguard::onUnload(false);
     wearany::onUnload(false);
     wornkits::onUnload(false);
     salon::onUnload(false);

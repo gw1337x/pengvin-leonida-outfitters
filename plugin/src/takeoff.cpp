@@ -219,7 +219,7 @@ int readWorn(const Ped& p, Worn* out, int most) {
     alignas(16) uint64_t handle[2];
     static_assert(sizeof(Ped) == 16);
     memcpy(handle, &p, sizeof handle);
-    int n = 0;
+    volatile int n = 0;  // read after a fault: the pieces before it are good
     LO_TRY {
         const uint64_t ped = reinterpret_cast<uint64_t (LO_MS_ABI *)(const void*)>(g_base + kResolve)(handle);
         if (!ped) { n = 0; }
@@ -232,7 +232,8 @@ int readWorn(const Ped& p, Worn* out, int most) {
                     for (uint32_t i = 0; i < count && n < most; i++) {
                         const uint64_t block = *reinterpret_cast<const uint64_t*>(meta + 0x168 + uint64_t(i / 3) * 8);
                         const uint64_t kit = *reinterpret_cast<const uint64_t*>(block + uint64_t(i % 3) * 0x28);
-                        out[n++] = {*reinterpret_cast<const uint32_t*>(kit + 0x50), *reinterpret_cast<const uint32_t*>(kit + 0x54)};
+                        out[n] = {*reinterpret_cast<const uint32_t*>(kit + 0x50), *reinterpret_cast<const uint32_t*>(kit + 0x54)};
+                        n = n + 1;
                     }
                 }
             }
@@ -243,6 +244,7 @@ int readWorn(const Ped& p, Worn* out, int most) {
 
 }
 unsigned wornStyle(const Ped& p, unsigned item) {
+    if (!ready()) return 0;
     alignas(16) uint64_t handle[2];
     memcpy(handle, &p, sizeof handle);
     LO_TRY {
@@ -261,9 +263,10 @@ unsigned wornStyle(const Ped& p, unsigned item) {
     return 0;
 }
 unsigned long long wornSum(const Ped& p) {
+    if (!ready()) return 0;
     alignas(16) uint64_t handle[2];
     memcpy(handle, &p, sizeof handle);
-    uint64_t sum = 0;
+    volatile uint64_t sum = 0;
     LO_TRY {
         const uint64_t ped = reinterpret_cast<uint64_t (LO_MS_ABI *)(const void*)>(g_base + kResolve)(handle);
         const uint32_t ecs = ped ? *reinterpret_cast<const uint32_t*>(ped + 0x9C) : 0;
@@ -449,6 +452,7 @@ int wornKits(const Ped& p, unsigned* out, int most) {
 }
 
 bool hookMarks() {
+    if (!ready()) return false;
     static std::atomic<bool> tried{false};
     if (!tried.exchange(true)) hookGetItem();
     return g_getItemOn;

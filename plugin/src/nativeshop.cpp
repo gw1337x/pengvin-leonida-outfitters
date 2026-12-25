@@ -9,7 +9,6 @@
 #include "config.h"
 #include "keptanswer.h"
 #include "lo_hook.h"
-#include "lo_keybinds.h"
 #include "mousezoom.h"
 #include "pagecall.h"
 #include "pagecount.h"
@@ -1374,7 +1373,7 @@ turnkeys::Keys g_turnKeys;
 void readTurnKeys() {
     static bool told = false;
     turnkeys::Keys k;
-    const std::string text = lokeys::read();
+    const std::string text = lo_key_binds();
     const bool own = !text.empty() && turnkeys::read(text, &k);
     if (told && k == g_turnKeys) return;
     told = true;

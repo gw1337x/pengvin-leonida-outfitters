@@ -243,6 +243,8 @@ bool lo_story_invoke_and_pin(
 uint32_t lo_title_image_size(void);
 const char *lo_mod_dir(void);
 const char *lo_data_dir(void);
+void lo_set_key_binds(const char *text);
+const char *lo_key_binds(void);
 const char *lo_built_dir(void);
 const char *lo_places_path(void);
 const char *lo_state_path(void);
