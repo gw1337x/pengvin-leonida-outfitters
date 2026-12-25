@@ -15,7 +15,7 @@
 namespace ringview {
 namespace {
 constexpr uint32_t kImageSize = 0x0B06D000u;
-constexpr uint32_t kItemInfo = 0x03E8CF10u;
+constexpr uint32_t kItemInfo = 0x03E8CF10u, kGap = 0x03E8CF0Au;  // six unused bytes before the function
 constexpr uint32_t kRings = 0x1385E609u, kRingsLeft = 0xAB3A2BBDu;
 constexpr uint32_t kLeft[] = {
 #include "ringhand.inc"
@@ -32,9 +32,11 @@ static_assert(scriptcode::operand(0x10, 0) == 0xD5 && scriptcode::operand(0xCF, 
 
 using Native = void (LO_MS_ABI *)(void*);
 Native g_game = nullptr;
-uint64_t g_entry = 0;
+// Never freed: the stub in the title reads its target until the process ends.
+nearpage::Entry& g_entry = *new nearpage::Entry;
 uint8_t g_ours[4] = {};
 bool g_off = false;
+const char* g_why = "the way to it was not written into the title";
 int g_told = 0;
 std::atomic<int> g_inside{0};
 std::atomic<uint32_t> g_shown{0};
@@ -64,25 +66,29 @@ void LO_MS_ABI onInfo(void* call) {
 }
 
 bool ready() {
-    if (g_off) return false;
-    if (g_entry) return true;
-    const uint64_t base = reinterpret_cast<uint64_t>(getGameBase());
-    if (!base) return false;
-    const auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    const bool build = getGameVersion() == ws::kGameBuild && nt->OptionalHeader.SizeOfImage == kImageSize;
-    if (build) {
-        g_game = reinterpret_cast<Native>(base + kItemInfo);
-        g_entry = nearpage::make(base, kImageSize, reinterpret_cast<void*>(&onInfo));
-    }
-    if (!g_entry) {
+    static bool known = false;
+    if (g_off || known) return known;
+    if (!g_entry.stands()) {
         g_off = true;
-        ws::log("ring camera: NOT on: %s", build ? "no free memory near the game" : "not game build 1.0.2.1");
+        ws::log("ring camera: NOT on: %s", g_why);
         return false;
     }
-    const uint32_t handler = uint32_t(g_entry - base);
+    const uint32_t handler = uint32_t(g_entry.at - reinterpret_cast<uint64_t>(getGameBase()));
     for (int i = 0; i < 4; i++) g_ours[i] = scriptcode::operand(uint8_t(handler >> (8 * i)), i);
-    return true;
+    return known = true;
 }
+}
+
+void early() {
+    const uint64_t base = reinterpret_cast<uint64_t>(getGameBase());
+    if (!base) return;
+    const auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    if (getGameVersion() != ws::kGameBuild || nt->OptionalHeader.SizeOfImage != kImageSize) {
+        g_why = "not game build 1.0.2.1";
+        return;
+    }
+    g_game = reinterpret_cast<Native>(base + kItemInfo);
+    if (!nearpage::make(g_entry, base + kGap, reinterpret_cast<void*>(&onInfo))) g_why = "no way to it from the title's code";
 }
 
 void tick() {
@@ -123,9 +129,9 @@ void tick() {
 }
 
 void onUnload(bool processExit) {
-    if (processExit || !g_entry) return;
+    if (processExit || !g_entry.at) return;
     if (g_call.on) ws::log("ring camera: unload: the game's call %s", scriptcode::restoreOurs(scriptcode::shared(), g_call) ? "put back" : "NOT put back");
-    nearpage::aim(g_entry, reinterpret_cast<void*>(g_game));
+    g_entry.aim(reinterpret_cast<void*>(g_game));
     Sleep(5);
     for (int i = 0; i < 200 && g_inside.load(); i++) Sleep(1);
 }

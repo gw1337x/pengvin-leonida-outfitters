@@ -97,6 +97,7 @@ void studioScriptMain() {
 extern "C" void lo_studio_register_scripts(void) {
     if (instance::claim()) {
         vest::early();
+        ringview::early();
         keyboardHandlerRegister(ui::onKey);
     }
     lo_register_script(studioScriptMain);

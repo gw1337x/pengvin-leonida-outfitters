@@ -2,6 +2,7 @@
 #pragma once
 
 namespace ringview {
+void early();
 void tick();
 void onUnload(bool processExit);
 }
