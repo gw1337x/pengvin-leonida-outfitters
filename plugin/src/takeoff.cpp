@@ -3,6 +3,7 @@
 // All rights reserved.
 
 #include "takeoff.h"
+#include "wornwatch.h"
 
 #include <algorithm>
 #include <atomic>
@@ -16,6 +17,7 @@
 #include "common.h"
 #include "config.h"
 #include "nativeshop.h"
+#include "room.h"
 #include "scriptcode.h"
 
 namespace takeoff {
@@ -239,6 +241,46 @@ int readWorn(const Ped& p, Worn* out, int most) {
     return n;
 }
 
+}
+unsigned wornStyle(const Ped& p, unsigned item) {
+    alignas(16) uint64_t handle[2];
+    memcpy(handle, &p, sizeof handle);
+    LO_TRY {
+        const uint64_t ped = reinterpret_cast<uint64_t (LO_MS_ABI *)(const void*)>(g_base + kResolve)(handle);
+        const uint32_t ecs = ped ? *reinterpret_cast<const uint32_t*>(ped + 0x9C) : 0;
+        const uint64_t meta = ecs ? reinterpret_cast<uint64_t (LO_MS_ABI *)(uint32_t)>(g_base + kMetaPed)(ecs) : 0;
+        if (!meta) return 0;
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(meta + 0x160);
+        if (count > 512) return 0;
+        for (uint32_t i = 0; i < count; i++) {
+            const uint64_t block = *reinterpret_cast<const uint64_t*>(meta + 0x168 + uint64_t(i / 3) * 8);
+            const uint64_t record = *reinterpret_cast<const uint64_t*>(block + uint64_t(i % 3) * 0x28 + 8);
+            if (record && *reinterpret_cast<const uint32_t*>(record) == item) return *reinterpret_cast<const uint32_t*>(record + 4);
+        }
+    } LO_EXCEPT {} LO_END_TRY;
+    return 0;
+}
+unsigned long long wornSum(const Ped& p) {
+    alignas(16) uint64_t handle[2];
+    memcpy(handle, &p, sizeof handle);
+    uint64_t sum = 0;
+    LO_TRY {
+        const uint64_t ped = reinterpret_cast<uint64_t (LO_MS_ABI *)(const void*)>(g_base + kResolve)(handle);
+        const uint32_t ecs = ped ? *reinterpret_cast<const uint32_t*>(ped + 0x9C) : 0;
+        const uint64_t meta = ecs ? reinterpret_cast<uint64_t (LO_MS_ABI *)(uint32_t)>(g_base + kMetaPed)(ecs) : 0;
+        if (!meta) return 0;
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(meta + 0x160);
+        if (count > 512) return 0;
+        for (uint32_t i = 0; i < count; i++) {
+            const uint64_t block = *reinterpret_cast<const uint64_t*>(meta + 0x168 + uint64_t(i / 3) * 8);
+            const uint64_t record = *reinterpret_cast<const uint64_t*>(block + uint64_t(i % 3) * 0x28 + 8);
+            if (record) sum = wornwatch::mix(sum, *reinterpret_cast<const uint32_t*>(record), *reinterpret_cast<const uint32_t*>(record + 4));
+        }
+    } LO_EXCEPT { return 0; } LO_END_TRY;
+    return sum;
+}
+namespace {
+
 constexpr uint64_t kGetItem = 0x3E8A4B0;
 constexpr uint8_t kGetItemGame[6] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28};
 constexpr uint32_t kTattoos = 0x81DA4472, kVests = 0x1D2C5001;
@@ -255,6 +297,11 @@ void LO_MS_ABI onGetItem(void* call) {
     const uintptr_t orig = __atomic_load_n(&g_getItemOrig, __ATOMIC_ACQUIRE);
     if (orig) reinterpret_cast<GetItem>(orig)(call);
     if (t_trueMark) return;
+    LO_TRY {
+        auto** c = static_cast<uint64_t**>(call);
+        auto* out = reinterpret_cast<uint8_t*>(c[0][2]);
+        if ((*c[1] & 0xFF) && out && out[0x28] && nativeshop::readsUnworn(*reinterpret_cast<const uint32_t*>(out + 0x10))) { out[0x28] = 0; return; }
+    } LO_EXCEPT {} LO_END_TRY;
     const int32_t inv = g_unmarkedInv.load(std::memory_order_acquire);
     if (!inv) return;
     LO_TRY {
@@ -275,18 +322,18 @@ void LO_MS_ABI onGetItem(void* call) {
     } LO_EXCEPT {} LO_END_TRY;
 }
 
+bool g_getItemOn = false;
 void hookGetItem() {
     uint32_t st = 0;
     g_getItemHandle = lo_detour_install(g_base + kGetItem, kGetItemGame, sizeof kGetItemGame,
                                         reinterpret_cast<const void*>(&onGetItem), &g_getItemOrig, &st);
+    g_getItemOn = g_getItemHandle != 0;
     ws::log("take off: several pieces in one slot: %s%s",
             g_getItemHandle ? "on" : "NOT on: ", g_getItemHandle ? "" : lo_hook_status_str(st));
 }
 
 void findUnmarked(const Ped& p, const std::vector<uint32_t>& items) {
-    static bool tried = false;
-    if (!tried) { tried = true; hookGetItem(); }
-    if (!g_getItemHandle) return;
+    if (!takeoff::hookMarks()) return;
     static std::vector<uint32_t> before, told;
     std::vector<uint32_t> now;
     const int32_t inv = vh::invoke<int32_t>(INV_ID_FROM_PED, p);
@@ -350,7 +397,7 @@ void logWorn() {
         chosen(items);
         if (!busy && g_fresh.empty()) g_pageOn = false;
     }
-    if (cfg::ownWorn && !busy && INTERIOR::GET_INTERIOR_FROM_ENTITY(p) != 0) autoadd::wearing(items.data(), n, "indoors");
+    if (cfg::ownWorn && !busy && !room::inside() && INTERIOR::GET_INTERIOR_FROM_ENTITY(p) != 0) autoadd::wearing(items.data(), n, "indoors");
     if (!cfg::details || items.empty() || items == was) return;
     was = items;
     const uint64_t inv = (uint64_t)(int64_t)vh::invoke<int32_t>(INV_ID_FROM_PED, p);
@@ -393,6 +440,20 @@ void tick() {
     logWorn();
 }
 
+int wornKits(const Ped& p, unsigned* out, int most) {
+    if (!ready()) return 0;
+    static Worn worn[512];
+    const int n = readWorn(p, worn, std::min(most, 512));
+    for (int i = 0; i < n; i++) out[i] = worn[i].item;
+    return n;
+}
+
+bool hookMarks() {
+    static std::atomic<bool> tried{false};
+    if (!tried.exchange(true)) hookGetItem();
+    return g_getItemOn;
+}
+
 void pageOpens() {
     g_pageOn = false;
     if (!ready()) return;
@@ -411,6 +472,7 @@ void onUnload(bool processExit) {
     if (g_getItemHandle) {
         lo_detour_remove(g_getItemHandle);
         g_getItemHandle = 0;
+        g_getItemOn = false;
     }
     if (g_savedJump.on || g_savedPush.on)
         ws::log("saved outfits: unload: the game's check %s", savedBack() ? "put back" : "NOT put back");

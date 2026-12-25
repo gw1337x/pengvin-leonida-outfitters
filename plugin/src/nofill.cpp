@@ -2,6 +2,7 @@
 // All rights reserved.
 
 #include "nofill.h"
+#include "wearany.h"
 #include "bodyhide.h"
 
 #include <algorithm>
@@ -132,6 +133,7 @@ void noteDiffers(int lead, uint32_t missing, uint32_t chosen, uint32_t before, u
 uint32_t LO_MS_ABI flagsFor(uint64_t ped, const void* item, uint32_t flags, uint64_t caller) {
     const uint64_t model = ped ? *reinterpret_cast<const uint64_t*>(ped + 0x20) : 0;
     const int lead = !model ? -1 : model == g_lead[0].load(std::memory_order_relaxed) ? 0 : model == g_lead[1].load(std::memory_order_relaxed) ? 1 : -1;
+    if (cfg::wearAnything) wearany::fill(lead >= 0 && isPiece(item));
     if (lead >= 0) {
         const uint64_t now = GetTickCount64();
         if (flags & kMark) g_marked.store(now, std::memory_order_relaxed);
@@ -258,6 +260,7 @@ template <size_t N> bool in(const uint32_t (&list)[N], uint32_t cat) {
 }
 
 struct Cover { uint32_t bottom, onePiece, category; };
+uint32_t g_headOn = 0;
 bool shoesOn(const Ped& p, uint32_t& shoes, uint32_t& missing, uint32_t* ids = nullptr, int* n = nullptr, Cover* cover = nullptr) {
     alignas(16) uint64_t handle[2];
     static_assert(sizeof(Ped) == 16);
@@ -281,6 +284,7 @@ bool shoesOn(const Ped& p, uint32_t& shoes, uint32_t& missing, uint32_t* ids = n
                     if (reinterpret_cast<bool (LO_MS_ABI *)(uint32_t, uint32_t, uint32_t)>(g_base + kHasTag)(id, kTagGroup, kShoes)) shoes = id;
                     if (n && *n < room) ids[(*n)++] = id;
                     const uint32_t cat = *reinterpret_cast<const uint32_t*>(kit + 0x54);
+                    if (cat == 0x378AD10C) g_headOn = id;
                     if (in(kBottoms, cat)) missing &= ~kNoBottom;
                     if (in(kTops, cat)) missing &= ~kNoTop;
                     if (in(kOnePieces, cat)) missing &= ~(kNoBottom | kNoTop);
@@ -400,10 +404,18 @@ void tick() {
     sayDiffers();
     uint32_t shoes = 0, missing = 0;
     static uint32_t told = 1;
-    if (!canTell || !ws::exists(p) || !shoesOn(p, shoes, missing) || shoes == told) return;
+    if (!canTell || !ws::exists(p)) return;
+    g_headOn = 0;
+    if (!shoesOn(p, shoes, missing)) return;
+    if (cfg::wearAnything && ws::who(p) != std::string("Other")) wearany::head(g_headOn);
+    if (shoes == told) return;
     told = shoes;
     if (shoes) ws::log("no filler: footwear on the body: %08X", shoes);
     else ws::log("no filler: bare, no footwear on the body");
+}
+
+void tookOff() {
+    for (Lead& l : g_look) l.takenAt.store(ws::now(), std::memory_order_relaxed);
 }
 
 void onUnload(bool processExit) {

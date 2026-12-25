@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub const EXPECTED_PACK_VERSION: &str = "2.1.1";
+pub const EXPECTED_PACK_VERSION: &str = "2.2.0";
 pub const SUPPORTED_EDITIONS: &[&str] = &["immersive", "wardrobe-studio", "immersive-menu"];
 /// Config dropdown order (`0` = default `immersive-menu`).
 pub const EDITION_CHOICES: &[&str] = &["immersive-menu", "wardrobe-studio", "immersive"];
@@ -283,7 +283,7 @@ mod tests {
 
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.1.1","edition":"unknown-edition"}"#,
+            br#"{"version":"2.2.0","edition":"unknown-edition"}"#,
         )
         .unwrap();
         let err2 = discover_built_pack(&data, &modd).unwrap_err();
@@ -312,7 +312,7 @@ mod tests {
             fs::write(built.join("mods/rpf/script.rpf"), b"script").unwrap();
             fs::write(
                 built.join(".pengvin-pack.json"),
-                format!(r#"{{"version":"2.1.1","edition":"{edition}"}}"#),
+                format!(r#"{{"version":"2.2.0","edition":"{edition}"}}"#),
             )
             .unwrap();
             fs::write(modd.join("data/WorldOutfits_places.txt"), b"spot\n").unwrap();
@@ -340,7 +340,7 @@ mod tests {
         fs::create_dir_all(built.join("mods/rpf")).unwrap();
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.1.1","edition":"immersive"}"#,
+            br#"{"version":"2.2.0","edition":"immersive"}"#,
         )
         .unwrap();
         fs::write(built.join("pack/wardrobe000/a.rpf"), b"x").unwrap();
@@ -516,6 +516,21 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
         assert!(
             raw.contains("kTattoos = 1") && raw.contains("kPairCount = 0") && raw.lines().count() <= 8,
             "plugin/src/tattoooverlap.inc in git MUST remain the public 4-line stub (private table may only be injected at build time via LEONIDA_TATTOOOVERLAP_INC)"
+        );
+    }
+
+    #[test]
+    fn repo_salon_and_kind_lists_stay_public_stubs() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugin/src");
+        let slots = fs::read_to_string(dir.join("salonslots.inc")).expect("salonslots.inc stub");
+        assert!(
+            slots.contains("kItems[] = {{0, 0}};") && slots.lines().count() <= 12,
+            "plugin/src/salonslots.inc in git MUST remain the public stub (LEONIDA_SALONSLOTS_INC)"
+        );
+        let kinds = fs::read_to_string(dir.join("wearkinds.inc")).expect("wearkinds.inc stub");
+        assert!(
+            kinds.contains("{0, 0},") && kinds.lines().count() <= 3,
+            "plugin/src/wearkinds.inc in git MUST remain the public stub (LEONIDA_WEARKINDS_INC)"
         );
     }
 }

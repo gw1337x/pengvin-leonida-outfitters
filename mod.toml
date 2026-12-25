@@ -1,5 +1,5 @@
 name = "Leonida Outfitters"
-version = "2.1.1-pengvin.4"
+version = "2.2.0-pengvin.1"
 author = "SirReborn (unofficial PengVIn port)"
 description = "Adds 23,000+ clothing pieces, 2,100+ salon looks, 1,500+ tattoos, 530 world outfit locations, and pause-menu Wardrobe Studio pages in the title via ABI 1.8 read-only archive overlays."
 library = "libleonida_outfitters.so"

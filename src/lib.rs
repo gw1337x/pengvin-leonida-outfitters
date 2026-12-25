@@ -1,4 +1,4 @@
-//! Leonida Outfitters (unofficial PengVIn Linux port, v2.1.1, ABI v1.8).
+//! Leonida Outfitters (unofficial PengVIn Linux port, v2.2.0, ABI v1.8).
 //!
 //! - Uses PengVIn ABI v1.8 `host.files().overlay` to mount locally built `pack/wardrobe000` and
 //!   rebuilt archives (`common.rpf`, `data.rpf`, `script.rpf`) read-only without modifying the
@@ -493,7 +493,7 @@ mod tests {
         BuiltPack {
             root: PathBuf::from("/tmp/fake-built"),
             meta: PackMeta {
-                version: "2.1.1".to_owned(),
+                version: "2.2.0".to_owned(),
                 edition: edition.to_owned(),
                 built_at: "2026-12-24T00:00:00Z".to_owned(),
             },

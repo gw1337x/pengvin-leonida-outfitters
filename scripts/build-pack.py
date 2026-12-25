@@ -26,7 +26,7 @@ from pathlib import Path
 
 VICERPF_REPO = "https://github.com/0x000NULL/vicerpf.git"
 VICERPF_REV = "144a3d80cf8a8468e50ae70cc5b759322af81def"
-PACK_VERSION = "2.1.1"
+PACK_VERSION = "2.2.0"
 SUPPORTED_EDITIONS = ("immersive", "wardrobe-studio", "immersive-menu")
 
 
@@ -131,9 +131,9 @@ def atomic_swap_dir(staging: Path, dest: Path) -> None:
     backup = dest.with_name(dest.name + ".old")
     if backup.exists():
         shutil.rmtree(backup)
-    if dest.exists():
-        dest.rename(backup)
     try:
+        if dest.exists():
+            dest.rename(backup)
         staging.rename(dest)
     except BaseException:
         if backup.exists() and not dest.exists():
@@ -148,7 +148,7 @@ def main() -> None:
     default_data = Path.home() / ".local/share/PengVIn/mods/.pengvin/data/leonida-outfitters"
 
     ap = argparse.ArgumentParser(
-        description="Build Leonida Outfitters v2.1.1 archives locally for PengVIn ABI 1.8 overlay."
+        description="Build Leonida Outfitters v2.2.0 archives locally for PengVIn ABI 1.8 overlay."
     )
     ap.add_argument(
         "--title-dir",

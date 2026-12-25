@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "leonida-outfitters"
-version = "2.1.1-pengvin.4"
+version = "2.2.0-pengvin.1"
 dependencies = [
  "cc",
  "libc",

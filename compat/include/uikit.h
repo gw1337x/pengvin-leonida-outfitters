@@ -12,6 +12,8 @@
 #define UI_BLOCK_PAD_NAV 2
 #define UI_PAD_LT 0x10000
 #define UI_PAD_RT 0x20000
+#define UI_PAD_LS 0x40000
+#define UI_PAD_RS 0x80000
 
 #define UI_MENU_NO_COVER 1
 #define UI_MENU_CAMERA 2

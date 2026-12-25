@@ -406,7 +406,11 @@ fn monitor_pipes(
                     );
                 }
                 let reason = if !saw_ready {
-                    "builder exited before completing (see stderr above)".to_owned()
+                    if err_tail.is_empty() {
+                        "builder exited before completing (it printed no error; see setup.log in the mod's data folder)".to_owned()
+                    } else {
+                        "builder exited before completing (see stderr above)".to_owned()
+                    }
                 } else {
                     match other {
                         Ok(Some(b)) => format!(

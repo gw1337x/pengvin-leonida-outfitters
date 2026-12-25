@@ -1,6 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+const PRIVATE_TABLES: [(&str, &str); 3] = [
+    ("LEONIDA_TATTOOOVERLAP_INC", "tattoooverlap.inc"),
+    ("LEONIDA_SALONSLOTS_INC", "salonslots.inc"),
+    ("LEONIDA_WEARKINDS_INC", "wearkinds.inc"),
+];
+
 fn emit_rerun_tree(dir: &std::path::Path) {
     println!("cargo::rerun-if-changed={}", dir.display());
     if let Ok(entries) = fs::read_dir(dir) {
@@ -26,30 +32,31 @@ fn main() {
     for dir in [&compat_dir, &wo_src, &plugin_src] {
         emit_rerun_tree(dir);
     }
-    for var in ["CXX", "CXXFLAGS", "LEONIDA_TATTOOOVERLAP_INC"] {
+    for var in ["CXX", "CXXFLAGS"] {
         println!("cargo::rerun-if-env-changed={var}");
     }
 
-    // Optional build-time injection of the author's private tattoooverlap.inc table.
-    // The public repository keeps only the 4-line stub in plugin/src/tattoooverlap.inc;
-    // when LEONIDA_TATTOOOVERLAP_INC points to the private table outside the repo, copy it
-    // into OUT_DIR/private_inc/ and place that directory ahead of plugin/src on the include path.
+    // Optional build-time injection of the author's private tables. The public repository keeps only
+    // stubs in plugin/src; a variable that points to the real table outside the repo copies it into
+    // OUT_DIR/private_inc/, which goes ahead of plugin/src on the include path.
     let private_inc_dir = out.join("private_inc");
     let _ = fs::remove_dir_all(&private_inc_dir);
     let mut use_private_inc = false;
-    if let Some(val) = std::env::var_os("LEONIDA_TATTOOOVERLAP_INC")
-        && !val.is_empty()
-    {
+    for (var, name) in PRIVATE_TABLES {
+        println!("cargo::rerun-if-env-changed={var}");
+        let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) else {
+            continue;
+        };
         let src_path = PathBuf::from(&val);
         assert!(
             src_path.is_file(),
-            "LEONIDA_TATTOOOVERLAP_INC does not point to an existing file: {}",
+            "{var} does not point to an existing file: {}",
             src_path.display()
         );
         println!("cargo::rerun-if-changed={}", src_path.display());
         fs::create_dir_all(&private_inc_dir).expect("create OUT_DIR/private_inc");
-        fs::copy(&src_path, private_inc_dir.join("tattoooverlap.inc"))
-            .expect("copy private tattoooverlap.inc into OUT_DIR");
+        fs::copy(&src_path, private_inc_dir.join(name))
+            .unwrap_or_else(|e| panic!("copy private {name} into OUT_DIR: {e}"));
         use_private_inc = true;
     }
 
@@ -69,6 +76,7 @@ fn main() {
         // Wardrobe Studio (pause-menu pages: Wardrobe, Hair & Salon, Tattoo Parlor)
         plugin_src.join("autoadd.cpp"),
         plugin_src.join("bodyhide.cpp"),
+        plugin_src.join("boneguard.cpp"),
         plugin_src.join("choicebox.cpp"),
         plugin_src.join("config.cpp"),
         plugin_src.join("feet.cpp"),
@@ -86,16 +94,23 @@ fn main() {
         plugin_src.join("salon.cpp"),
         plugin_src.join("scriptcode.cpp"),
         plugin_src.join("shotfix.cpp"),
+        plugin_src.join("slotmove.cpp"),
         plugin_src.join("store.cpp"),
         plugin_src.join("studio.cpp"),
         plugin_src.join("takeoff.cpp"),
+        plugin_src.join("takeoffall.cpp"),
+        plugin_src.join("tattooclear.cpp"),
         plugin_src.join("tattoofree.cpp"),
         plugin_src.join("tattoohide.cpp"),
         plugin_src.join("tattoopage.cpp"),
         plugin_src.join("tattooreplace.cpp"),
+        plugin_src.join("tattoostudio.cpp"),
         plugin_src.join("ui.cpp"),
         plugin_src.join("util.cpp"),
         plugin_src.join("vest.cpp"),
+        plugin_src.join("viewfix.cpp"),
+        plugin_src.join("wearany.cpp"),
+        plugin_src.join("wornkits.cpp"),
     ];
 
     let mut b = cc::Build::new();
@@ -113,6 +128,8 @@ fn main() {
     b.include(&wo_src)
         .include(&plugin_src)
         .define("PENGVIN_NATIVE", "1")
+        .flag("-include")
+        .flag(compat_dir.join("include/lo_glibc.h"))
         .flag("-fPIC")
         .flag("-fno-gnu-unique")
         .flag("-fvisibility=hidden")

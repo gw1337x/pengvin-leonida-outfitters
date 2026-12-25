@@ -1,6 +1,6 @@
 # Leonida Outfitters (Unofficial PengVIn Linux Port)
 
-Unofficial native Linux port of **Leonida Outfitters v2.1.1** by **SirReborn**
+Unofficial native Linux port of **Leonida Outfitters v2.2.0** by **SirReborn**
 ([upstream repository](https://github.com/SirReborn/leonida-outfitters)) for
 PengVIn native mod ABI **1.8**.
 
@@ -13,9 +13,9 @@ PengVIn native mod ABI **1.8**.
   not upstream.
 - **No re-hosted data:** Upstream `setup/recipe/`, `WorldOutfits_places.txt`,
   and choice-box logo textures are fetched directly from SirReborn's official
-  `v2.1.1` GitHub release zip (SHA-256 verified by PengVIn's mod browser).
+  `v2.2.0` GitHub release zip (SHA-256 verified by PengVIn's mod browser).
 
-## Features (v2.1.1 — All Editions)
+## Features (v2.2.0 — All Editions)
 
 - **Zero-touch ABI 1.8 archive overlays (`src/archives.rs`):** Mounts your
   locally built `pack/wardrobe000` and rebuilt `common.rpf` / `data.rpf` /
@@ -32,7 +32,7 @@ PengVIn native mod ABI **1.8**.
     PengVIn's GPU-composited `Overlay`.
   - Runs the native Wardrobe, Hair & Salon, and Tattoo Parlor pages inside the
     pre-built white studio room (`plan 2`), including owned-index hooks,
-    multi-piece takeoff, vest preservation, no-filler, body-hide, payout fix,
+    multi-piece takeoff, Take Off All, Remove All Tattoos, Wear Styles, vest preservation, no-filler, body-hide, payout fix,
     free tattoo removal, tattoo overlap replacement, and cash-list sum guard.
 - **Native WorldOutfits (`worldoutfits/`):** Runs all 530 world outfit pickup
   locations (lockers, racks, bags, boxes, trash cans, native prompts, popups,
@@ -42,15 +42,20 @@ PengVIn native mod ABI **1.8**.
   `setup/icons.py` for editions with pause-menu pages) locally against your
   read-only title folder into `<data_dir>/built/`.
 
-> **Note on `tattoooverlap.inc`:** Per SirReborn's request, this public source
-> repository ships only the 4-line stub in `plugin/src/tattoooverlap.inc`
-> (`kTattoos = 1`, `kPairCount = 0`). Building from public source succeeds
-> cleanly with tattoo overlap replacement disabled; maintainers building the
-> release binary can pass `LEONIDA_TATTOOOVERLAP_INC=/abs/path/to/tattoooverlap.inc`
-> at build time to compile the full overlap table into `libleonida_outfitters.so`
-> without placing the file in the repository.
+> **Note on the private tables:** Per SirReborn's request, this public source
+> repository ships only stubs of `plugin/src/tattoooverlap.inc` (tattoos that
+> cover each other), `salonslots.inc` (brows, lashes and body hair that move to a
+> slot of their own) and `wearkinds.inc` (for the off-by-default setting
+> `wear_anything`). Building from public source succeeds cleanly with those
+> features switched off. Maintainers building the release binary can pass
+> `LEONIDA_TATTOOOVERLAP_INC`, `LEONIDA_SALONSLOTS_INC` and
+> `LEONIDA_WEARKINDS_INC` (absolute paths) at build time, without placing the
+> files in the repository.
 >
-> **Note on v2.1.1 optional `wssign.exe` sub-steps:** Upstream's `v2.1.1` zip
+> **Left out of this port:** upstream's opt-in performance report (`[Log] perf`)
+> uses Windows-only facilities.
+>
+> **Note on v2.2.0 optional `wssign.exe` sub-steps:** Upstream's `v2.2.0` zip
 > bundles a Windows-only `wssign.exe` helper for optional store signage and
 > custom bag archive repacking. `setup.py` degrades gracefully without it on
 > Linux (building the full clothing/salon/tattoo/world-outfit pack cleanly).

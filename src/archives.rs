@@ -599,7 +599,7 @@ mod tests {
             let pack = BuiltPack {
                 root: std::path::PathBuf::from("/tmp/mock-built"),
                 meta: crate::pack::PackMeta {
-                    version: "2.1.1".to_owned(),
+                    version: "2.2.0".to_owned(),
                     edition: "immersive".to_owned(),
                     built_at: String::new(),
                 },
