@@ -15,8 +15,12 @@ struct Flags {
 }
 
 fn flags(cmdline: &[u8]) -> Flags {
+    // Every argument ends in a NUL. After `--` come the title's own arguments.
     let args: Vec<String> = cmdline
+        .strip_suffix(&[0])
+        .unwrap_or(cmdline)
         .split(|&b| b == 0)
+        .take_while(|&a| a != b"--")
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect();
     let value = |name: &str| {
@@ -45,17 +49,29 @@ fn flags(cmdline: &[u8]) -> Flags {
     }
 }
 
-/// The nearest of this process and its parents that names a profile or a config file.
+/// The file name of the program in a command line.
+fn program(cmdline: &[u8]) -> &[u8] {
+    let path = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+    path.rsplit(|&b| b == b'/').next().unwrap_or_default()
+}
+
+/// The nearest of this process and its parents that names a profile or a config file. Only PengVIn's
+/// own processes count: `-p` means something else to `cargo run`, `systemd-run` and others. They are
+/// told by name, as the title runs in its own user namespace and may not read a parent's `exe`.
 fn running_flags() -> Flags {
+    let mut own = None;
     let mut pid = std::process::id();
     for _ in 0..4 {
         let dir = PathBuf::from(format!("/proc/{pid}"));
         let Ok(cmdline) = fs::read(dir.join("cmdline")) else {
             break;
         };
-        let found = flags(&cmdline);
-        if found != Flags::default() {
-            return found;
+        let name = program(&cmdline);
+        if own.get_or_insert_with(|| name.to_vec()) == name {
+            let found = flags(&cmdline);
+            if found != Flags::default() {
+                return found;
+            }
         }
         // "pid (name) state ppid ...": the name may hold spaces and brackets.
         let parent = fs::read_to_string(dir.join("stat")).ok().and_then(|s| {
@@ -204,5 +220,34 @@ mod tests {
             assert_eq!(flags(short).profile.as_deref(), Some("x"));
         }
         assert_eq!(flags(b"pengvin\0run\0--precompile\0off\0"), Flags::default());
+    }
+
+    #[test]
+    fn leaves_the_titles_own_arguments_alone() {
+        for title in [&b"-preset"[..], b"-p\0foo", b"--profile\0foo", b"--config=/c.toml"] {
+            let own = [b"pengvin\0title\0--channel-fd\09\0--\0", title, b"\0"].concat();
+            assert_eq!(flags(&own), Flags::default());
+            let run = [b"pengvin\0run\0-p\0x\0--\0", title, b"\0"].concat();
+            assert_eq!(flags(&run), Flags { profile: Some("x".to_owned()), config: None });
+        }
+    }
+
+    #[test]
+    fn tells_a_program_by_its_file_name() {
+        assert_eq!(program(b"/opt/versions/1/pengvin\0title\0"), b"pengvin");
+        assert_eq!(program(b"pengvin\0run\0-p\0/a/b\0"), b"pengvin");
+        assert_eq!(program(b"/usr/bin/cargo\0run\0-p\0pengvin\0"), b"cargo");
+        assert_eq!(program(b""), b"");
+    }
+
+    #[test]
+    fn a_flag_without_a_value_is_no_flag() {
+        for cut in [&b"pengvin\0run\0-p\0"[..], b"pengvin\0run\0--profile\0", b"pengvin\0run\0-p\0--\0x\0", b""] {
+            assert_eq!(flags(cut), Flags::default());
+        }
+        // An empty value is one: PengVIn takes it as given.
+        for empty in [&b"pengvin\0run\0-p\0\0"[..], b"pengvin\0run\0-p=\0"] {
+            assert_eq!(flags(empty).profile.as_deref(), Some(""));
+        }
     }
 }

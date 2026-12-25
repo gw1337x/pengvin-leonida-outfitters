@@ -25,6 +25,10 @@ struct Entry {
 
 // Only while mods load. `gap` holds at least kJump bytes of 0xCC. `e` must live as long as the process.
 inline bool make(Entry& e, uint64_t gap, void* to) {
+    // Looked at first: a near stub can't be given back.
+    constexpr uint8_t kUnused[kJump] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
+    uint8_t now[kJump] = {};
+    if (!lo_original_bytes(gap, now, kJump) || memcmp(now, kUnused, kJump) != 0) return false;
     e.aim(to);
     const uint64_t through = reinterpret_cast<uint64_t>(&e.target);
     uint8_t code[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0x20};  // mov rax, &target; jmp [rax]
@@ -35,7 +39,6 @@ inline bool make(Entry& e, uint64_t gap, void* to) {
     const int32_t rel = int32_t(far);
     e.jump[0] = 0xE9;
     memcpy(e.jump + 1, &rel, 4);
-    constexpr uint8_t kUnused[kJump] = {0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
     if (!lo_stage_patch(gap, kUnused, kJump, e.jump, kJump)) return false;
     e.at = gap;
     return true;

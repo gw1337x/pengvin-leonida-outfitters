@@ -82,8 +82,8 @@ bool ready() {
 void early() {
     const uint64_t base = reinterpret_cast<uint64_t>(getGameBase());
     if (!base) return;
-    const auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    if (getGameVersion() != ws::kGameBuild || nt->OptionalHeader.SizeOfImage != kImageSize) {
+    if (GetPrivateProfileIntW(L"Wardrobe", L"ring_camera", 1, (ws::moduleDir() + L"WardrobeStudio.ini").c_str()) == 0) return;
+    if (getGameVersion() != ws::kGameBuild || lo_title_image_size() != kImageSize) {
         g_why = "not game build 1.0.2.1";
         return;
     }
