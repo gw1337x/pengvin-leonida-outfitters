@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-/// `--profile NAME` / `--config PATH` as given to a process of PengVIn.
+/// `--profile NAME` (or `-p NAME`) / `--config PATH` as given to a process of PengVIn.
 #[derive(Debug, Default, PartialEq)]
 struct Flags {
     profile: Option<String>,
@@ -29,8 +29,18 @@ fn flags(cmdline: &[u8]) -> Flags {
             }
         })
     };
+    // The short form is `-p NAME`, `-pNAME` or `-p=NAME`.
+    let short = args.iter().enumerate().find_map(|(i, arg)| {
+        let rest = arg.strip_prefix("-p")?;
+        let name = rest.strip_prefix('=').unwrap_or(rest);
+        if rest.is_empty() {
+            args.get(i + 1).cloned()
+        } else {
+            Some(name.to_owned())
+        }
+    });
     Flags {
-        profile: value("--profile"),
+        profile: value("--profile").or(short),
         config: value("--config"),
     }
 }
@@ -190,5 +200,9 @@ mod tests {
         let f = flags(b"pengvin\0run\0--config\0/c.toml\0--profile\0x\0");
         assert_eq!((f.profile.as_deref(), f.config.as_deref()), (Some("x"), Some("/c.toml")));
         assert_eq!(flags(b"pengvin\0--profiles\0a\0"), Flags::default());
+        for short in [&b"pengvin\0run\0-p\0x\0"[..], b"pengvin\0run\0-px\0", b"pengvin\0run\0-p=x\0"] {
+            assert_eq!(flags(short).profile.as_deref(), Some("x"));
+        }
+        assert_eq!(flags(b"pengvin\0run\0--precompile\0off\0"), Flags::default());
     }
 }
