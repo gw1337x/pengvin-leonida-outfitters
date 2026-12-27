@@ -28,6 +28,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <pthread.h>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -1780,19 +1781,46 @@ void stepGuarded(uint64_t th) {
 }
 
 bool ownThreadStack() {
-    return GetCurrentFiber() == nullptr;
+    if (GetCurrentFiber() != nullptr) return false;
+    struct Range { uintptr_t low = 0, high = 0; };
+    static thread_local Range range = [] {
+        Range out;
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            void* addr = nullptr;
+            size_t size = 0;
+            if (pthread_attr_getstack(&attr, &addr, &size) == 0 && addr && size) {
+                const uintptr_t low = reinterpret_cast<uintptr_t>(addr);
+                if (size <= UINTPTR_MAX - low) {
+                    out.low = low;
+                    out.high = low + size;
+                }
+            }
+            pthread_attr_destroy(&attr);
+        }
+        return out;
+    }();
+    if (!range.low) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed))
+            ws::log("native shop: could not read this thread's stack bounds: no step there");
+        return false;
+    }
+    volatile uint8_t probe = 0;
+    const uintptr_t sp = reinterpret_cast<uintptr_t>(&probe);
+    return sp >= range.low && sp < range.high;
 }
 enum StackKind { kStackGame, kStackFiber, kStackUnknown };
 StackKind stackKind() {
+    if (!ownThreadStack()) return kStackFiber;
     uint8_t* blk = titleTlsBlock();
     uint64_t base = 0;
     if (!blk || !fastRead(reinterpret_cast<uint64_t>(blk) + 0xF68, &base, 8)) return kStackUnknown;
     if (base) return base == __readgsqword(0x08) ? kStackGame : kStackFiber;
-    const bool own = ownThreadStack();
-    static bool told[2] = {};
-    if (!told[own]) ws::log("native shop: the game has no stack base for this thread yet: %s", own ? "its own stack, going on" : "a fiber, no step there");
-    told[own] = true;
-    return own ? kStackGame : kStackFiber;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true, std::memory_order_relaxed))
+        ws::log("native shop: the game has no stack base for this thread yet: its own stack, going on");
+    return kStackGame;
 }
 
 pagecall::Step g_guest = nullptr;

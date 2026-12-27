@@ -1387,4 +1387,22 @@ mod tests {
         assert_eq!(STORY_SIBLING_RAN.load(Ordering::Relaxed), 1);
         assert_eq!(STORY_WORKER_DONE.load(Ordering::Relaxed), 1);
     }
+
+    #[test]
+    fn pause_item_name_matches_stock_and_vise_renamed_clones() {
+        unsafe extern "C" {
+            fn lo_pause_item_name_matches(bytes: *const u8, len: usize) -> bool;
+        }
+        let check = |s: &[u8]| unsafe { lo_pause_item_name_matches(s.as_ptr(), s.len()) };
+        assert!(check(b"PREFAB_List_Item_Settings"));
+        assert!(check(b"PREFAB_List_Item_Custom"));
+        assert!(check(b"00000001ist_Item_Settings"));
+        assert!(check(b"DEADBEEFist_Item_Map"));
+        assert!(check(b"deadbeefist_Item_Help"));
+        assert!(!check(b"StackPanel"));
+        assert!(!check(b"0000000Gist_Item_Settings"));
+        assert!(!check(b"00000001ist_Item"));
+        assert!(!check(b"PREFAB_List_Item"));
+        assert!(!check(b""));
+    }
 }

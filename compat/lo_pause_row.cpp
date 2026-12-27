@@ -42,6 +42,7 @@ constexpr uint8_t kGrowTextBytes[] = {
 constexpr uint32_t kTextLeaf = 0x200000;
 constexpr char kSettingsName[] = "PREFAB_List_Item_Settings";
 constexpr char kOurName[] = "PREFAB_List_Item_Wardrobe";
+constexpr char kItemPrefix[] = "PREFAB_List_Item_";
 constexpr char kSettingsLink[] = "to_settings";
 constexpr char kCloseLink[] = "exit_to_game";
 
@@ -90,6 +91,28 @@ bool says(const Element &e, const char *text) {
     if (!(e.flags & kTextLeaf) || e.len < n || e.len >= sizeof(t) || !get_mem(e.text, t, e.len))
         return false;
     return memcmp(t, text, n) == 0 && (e.len == n || t[n] == 0);
+}
+
+bool is_hex_digit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+}
+
+bool match_pause_item_name(const char *bytes, size_t len) {
+    constexpr size_t kPrefixLen = sizeof(kItemPrefix) - 1;  // 17: "PREFAB_List_Item_"
+    if (!bytes || len < kPrefixLen) return false;
+    if (memcmp(bytes, kItemPrefix, kPrefixLen) == 0) return true;
+    for (size_t i = 0; i < 8; ++i) {
+        if (!is_hex_digit(bytes[i])) return false;
+    }
+    return memcmp(bytes + 8, kItemPrefix + 8, kPrefixLen - 8) == 0;
+}
+
+bool is_pause_item_name(const Element &e) {
+    constexpr size_t kPrefixLen = sizeof(kItemPrefix) - 1;
+    char t[kPrefixLen];
+    if (!(e.flags & kTextLeaf) || e.len < kPrefixLen || !get_mem(e.text, t, kPrefixLen))
+        return false;
+    return match_pause_item_name(t, kPrefixLen);
 }
 
 template <size_t N>
@@ -241,7 +264,7 @@ const char *make_event(uint8_t *parts) {
     return set_text(channel, e, "0", "WARDROBE") ? nullptr : "channel text";
 }
 
-const char *make_own_row(uint8_t *settings) {
+const char *make_own_row(uint8_t *settings, uint8_t *insert_after) {
     const char *err = nullptr;
     LO_TRY {
         uint8_t *const row = reinterpret_cast<CopyFn>(g_base + kCopyRva)(settings);
@@ -272,7 +295,7 @@ const char *make_own_row(uint8_t *settings) {
                             if (links != 1) {
                                 err = "link";
                             } else {
-                                reinterpret_cast<InsertAfterFn>(g_base + kInsertAfterRva)(row, settings);
+                                reinterpret_cast<InsertAfterFn>(g_base + kInsertAfterRva)(row, insert_after);
                             }
                         }
                     }
@@ -292,20 +315,44 @@ void insert_own_row(uint8_t *at) {
         return;
     }
     uint8_t *settings = nullptr;
+    uint8_t *insert_after = nullptr;
+    bool in_tail = false;
+    int after_settings = 0;
     uint8_t *row = list.child;
     int count = 0;
     for (; row && count < 40 && get_el(row, r); row = r.next, ++count) {
-        if (!name_of(r, name)) continue;
+        if (!name_of(r, name)) {
+            if (settings) in_tail = false;
+            continue;
+        }
         if (says(name, kOurName)) return;
-        if (!settings && says(name, kSettingsName)) settings = row;
+        if (!settings) {
+            if (says(name, kSettingsName)) {
+                settings = row;
+                insert_after = row;
+                in_tail = true;
+            }
+        } else if (in_tail) {
+            if (is_pause_item_name(name)) {
+                insert_after = row;
+                ++after_settings;
+            } else {
+                in_tail = false;
+            }
+        }
     }
     if (!settings || count < 4) return;
-    const char *bad = known_helpers() ? make_own_row(settings) : "title helpers changed";
+    const char *bad =
+        known_helpers() ? make_own_row(settings, insert_after) : "title helpers changed";
     if (bad) g_off.store(true, std::memory_order_relaxed);
     static std::atomic<int> told{0};
     if (bad || told.fetch_add(1, std::memory_order_relaxed) < 5) {
         char msg[160];
         if (bad) snprintf(msg, sizeof(msg), "WardrobeStudio pause row: NOT inserted (%s)", bad);
+        else if (after_settings > 0)
+            snprintf(msg, sizeof(msg),
+                     "WardrobeStudio pause row: inserted after %d row(s) past Settings (%d entries)",
+                     after_settings, count);
         else snprintf(msg, sizeof(msg), "WardrobeStudio pause row: inserted after Settings (%d entries)", count);
         lo_log_line(bad ? 1 : 2, msg);
     }
@@ -320,6 +367,10 @@ void LO_MS_ABI hk_parse(void *parser, void *element, void *destination) {
 }
 
 }  // namespace
+
+extern "C" bool lo_pause_item_name_matches(const char *bytes, size_t len) {
+    return match_pause_item_name(bytes, len);
+}
 
 extern "C" bool lo_pause_row_install(void) {
     if (g_parse_handle != 0) return true;
