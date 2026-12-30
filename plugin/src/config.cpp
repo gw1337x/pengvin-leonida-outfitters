@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <cstring>
 
 #include "inifile.h"
 
@@ -43,7 +44,8 @@ int setting(const wchar_t* section, const wchar_t* key, int preset, const char* 
 
 void load() {
     nativeShopTeleport = setting(L"Shop", L"native_shop_teleport", 1, "1 = the pages open in their own room or in the garage, 0 = where you stand") != 0;
-    pages = setting(L"Shop", L"pages", 1, "1 = the pause menu row opens the clothes, salon and tattoo pages, 0 = they stay closed, for the Immersive version") != 0;
+    const bool pagesIni = setting(L"Shop", L"pages", 1, "1 = the pause menu row opens the clothes, salon and tattoo pages, 0 = they stay closed, for the Immersive version") != 0;
+    pages = lo_studio_pages_allowed() && pagesIni;
     choiceBox = setting(L"Shop", L"choice_box", 1, "1 = the pause menu row asks for wardrobe, salon or tattoo parlor, 0 = it opens the wardrobe at once") != 0;
     ownRoom = setting(L"Shop", L"own_room", 1, "1 = the pages open in the white room, 0 = in the garage") != 0;
     roomBrightness = std::clamp(setting(L"Shop", L"room_brightness", 15, "how bright the white room is, 0 to 20"), 0, 20);
@@ -56,7 +58,11 @@ void load() {
     const int pace = setting(L"AutoAdd", L"per_second", 20, "how many pieces a second are added when enabled is 1");
     autoAddPerSecond = pace > 0 ? std::min(pace, 1000) : 20;
 
-    autoAddEnabled = setting(L"AutoAdd", L"enabled", 0, "0 = you take the pieces yourself for $0, 1 = every piece is put into your wardrobe at once") == 1;
+    const bool autoAddIni = setting(L"AutoAdd", L"enabled", 0, "0 = you take the pieces yourself for $0, 1 = every piece is put into your wardrobe at once") == 1;
+    const char* ed = lo_edition();
+    const bool immersiveEdition = ed && (std::strcmp(ed, "immersive") == 0 || std::strcmp(ed, "immersive-menu") == 0);
+    autoAddEnabled = !immersiveEdition && autoAddIni;
+    if (autoAddIni && immersiveEdition) ws::log("autoadd: disabled on %s edition", ed);
     keepVest = setting(L"Vest", L"keep_worn", 1, "1 = an empty bulletproof vest stays on, 0 = the game takes it off") != 0;
     takeOffAny = setting(L"Wardrobe", L"take_off_any", 1, "1 = every worn piece can be taken off, 0 = only what the game allows") != 0;
     takeOffAll = setting(L"Wardrobe", L"take_off_all", 1, "1 = hold a button on the wardrobe page to take off everything but underwear, 0 = no such button") != 0;
@@ -71,6 +77,13 @@ void load() {
     tattooReplace = setting(L"Tattoos", L"tattoo_replace", 1, "1 = a new tattoo takes off the ones it covers, 0 = all of them stay") != 0;
     keepSaved = setting(L"Outfits", L"keep_saved", 1, "1 = the game does not empty a saved outfit that holds a piece you do not own, 0 = it does") != 0;
     details = setting(L"Log", L"details", 0, "1 = much more is written to ViceHook.log, only useful when looking for a fault") != 0;
-    ws::log("the pages %s", !pages ? "are switched off in WardrobeStudio.ini" : nativeShopTeleport ? "open at the studio spot" : "open where you stand");
+    ws::log("the pages %s",
+            !lo_studio_pages_allowed()
+                ? "are off for this edition / setting (runtime fixes active)"
+                : !pages
+                    ? "are switched off in WardrobeStudio.ini"
+                    : nativeShopTeleport
+                        ? "open at the studio spot"
+                        : "open where you stand");
 }
 }

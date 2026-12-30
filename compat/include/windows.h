@@ -249,6 +249,7 @@ const char *lo_built_dir(void);
 const char *lo_places_path(void);
 const char *lo_state_path(void);
 const char *lo_edition(void);
+bool lo_studio_pages_allowed(void);
 bool lo_menu_open(void);
 bool lo_is_key_down(uint8_t vk);
 uint32_t lo_mouse_buttons(void);

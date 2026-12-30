@@ -328,6 +328,7 @@ bool ieq(const std::string &a, const std::string &b) {
 
 bool g_wo_running = false;
 bool g_studio_running = false;
+std::atomic<bool> g_studio_pages_allowed{false};
 bool g_pause_row_active = false;
 
 }  // namespace
@@ -493,6 +494,7 @@ const char *lo_built_dir(void) { return g_built_dir.c_str(); }
 const char *lo_places_path(void) { return g_places_path.c_str(); }
 const char *lo_state_path(void) { return g_state_path.c_str(); }
 const char *lo_edition(void) { return g_edition.c_str(); }
+bool lo_studio_pages_allowed(void) { return g_studio_pages_allowed.load(std::memory_order_acquire); }
 bool lo_menu_open(void) { return g_cb.menu_open ? g_cb.menu_open() : false; }
 bool lo_is_key_down(uint8_t vk) { return g_cb.is_key_down ? g_cb.is_key_down(vk) : false; }
 uint32_t lo_mouse_buttons(void) { return g_cb.mouse_buttons ? g_cb.mouse_buttons() : 0; }
@@ -1059,9 +1061,10 @@ void lo_worldoutfits_stop(void) {
     g_wo_running = false;
 }
 
-bool lo_studio_start(bool enable_pause_row) {
+bool lo_studio_start(bool enable_pages) {
     if (!g_runtime_ready || g_studio_running) return false;
-    if (enable_pause_row) {
+    g_studio_pages_allowed.store(enable_pages, std::memory_order_release);
+    if (enable_pages) {
         g_pause_row_active = lo_pause_row_install();
     }
     g_current_register_group = 2;
@@ -1076,6 +1079,7 @@ bool lo_studio_start(bool enable_pause_row) {
             lo_pause_row_remove();
             g_pause_row_active = false;
         }
+        g_studio_pages_allowed.store(false, std::memory_order_release);
         return false;
     }
     g_studio_running = true;
@@ -1090,6 +1094,7 @@ void lo_studio_stop(void) {
         lo_pause_row_remove();
         g_pause_row_active = false;
     }
+    g_studio_pages_allowed.store(false, std::memory_order_release);
     g_studio_running = false;
 }
 
@@ -1105,7 +1110,9 @@ void lo_studio_on_key(uint8_t vk, bool down) {
 }
 
 void lo_studio_trigger_choicebox(void) {
-    if (g_studio_running) lo_studio_request_choicebox();
+    if (g_studio_running && g_studio_pages_allowed.load(std::memory_order_acquire)) {
+        lo_studio_request_choicebox();
+    }
 }
 
 bool lo_studio_is_open(void) {

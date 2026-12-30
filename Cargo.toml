@@ -1,7 +1,7 @@
 [package]
 name = "leonida-outfitters"
 description = "Unofficial PengVIn native Linux port of Leonida Outfitters v2.2.0 (WorldOutfits + Wardrobe Studio pause-menu pages, ABI v1.8)"
-version = "2.2.0-pengvin.2"
+version = "2.2.0-pengvin.3"
 edition = "2024"
 license-file = "LICENSE"
 publish = false

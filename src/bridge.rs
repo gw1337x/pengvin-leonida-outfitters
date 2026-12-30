@@ -163,7 +163,7 @@ unsafe extern "C" {
     fn lo_runtime_init(cb: *const LoHostCallbacks) -> bool;
     fn lo_worldoutfits_start() -> bool;
     fn lo_worldoutfits_stop();
-    fn lo_studio_start(enable_pause_row: bool) -> bool;
+    fn lo_studio_start(enable_pages: bool) -> bool;
     fn lo_studio_stop();
     fn lo_studio_on_key(vk: u8, down: bool);
     fn lo_studio_trigger_choicebox();
@@ -818,6 +818,7 @@ extern "C" fn cb_ui_pop_clip() {
 pub struct NativeBridge {
     world_outfits: bool,
     studio: bool,
+    pages: bool,
     observer_handle: u64,
 }
 
@@ -833,6 +834,7 @@ impl NativeBridge {
         edition: &str,
         start_world_outfits: bool,
         start_studio: bool,
+        enable_pages: bool,
     ) -> Result<Self, String> {
         let _ = BRIDGE_HOST.set(*host);
         let cstr = |p: &str, label: &str| {
@@ -924,10 +926,11 @@ impl NativeBridge {
         }
 
         let mut studio = false;
+        let mut pages = false;
         if start_studio {
-            let enable_pause_row = edition == "wardrobe-studio" || edition == "immersive-menu";
-            if unsafe { lo_studio_start(enable_pause_row) } {
+            if unsafe { lo_studio_start(enable_pages) } {
                 studio = true;
+                pages = enable_pages;
             } else {
                 host.log(
                     LogLevel::Error,
@@ -939,6 +942,7 @@ impl NativeBridge {
         Ok(Self {
             world_outfits,
             studio,
+            pages,
             observer_handle,
         })
     }
@@ -951,6 +955,10 @@ impl NativeBridge {
         self.studio
     }
 
+    pub fn pages_active(&self) -> bool {
+        self.pages
+    }
+
     pub fn on_key(&self, vk: u8, down: bool) {
         if self.studio {
             unsafe { lo_studio_on_key(vk, down) };
@@ -961,6 +969,7 @@ impl NativeBridge {
         if self.studio {
             unsafe { lo_studio_stop() };
             self.studio = false;
+            self.pages = false;
         }
         if self.world_outfits {
             unsafe { lo_worldoutfits_stop() };

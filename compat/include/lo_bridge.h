@@ -123,7 +123,7 @@ typedef struct lo_host_callbacks {
 bool lo_runtime_init(const lo_host_callbacks_t *cb);
 bool lo_worldoutfits_start(void);
 void lo_worldoutfits_stop(void);
-bool lo_studio_start(bool enable_pause_row);
+bool lo_studio_start(bool enable_pages);
 void lo_studio_stop(void);
 void lo_studio_on_key(uint8_t vk, bool down);
 void lo_studio_trigger_choicebox(void);

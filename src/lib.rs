@@ -54,6 +54,32 @@ enum BuildAttempt<B> {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuntimePlan {
+    start_world_outfits: bool,
+    start_studio_runtime: bool,
+    enable_studio_pages: bool,
+}
+
+/// Decides which native runtime components to start for a mounted pack.
+///
+/// The Wardrobe Studio runtime always starts whenever a pack is mounted — matching upstream's
+/// `WardrobeStudio.asi` — because it runs pack-wide fixes (`payoutfix::tick()` for
+/// `catalog_awards_sp`, `ownedindex`, `vest`, `takeoff`, `wornkits`, `tattoostudio`, etc.)
+/// needed on every edition including plain `immersive` and when pause-menu pages are toggled off.
+fn plan_runtime(
+    meta: &crate::pack::PackMeta,
+    wo_enabled: bool,
+    has_places_file: bool,
+    studio_pages_enabled: bool,
+) -> RuntimePlan {
+    RuntimePlan {
+        start_world_outfits: wo_enabled && meta.has_world_outfits() && has_places_file,
+        start_studio_runtime: true,
+        enable_studio_pages: studio_pages_enabled && meta.has_studio_pages(),
+    }
+}
+
 struct StartupResolution<B> {
     pack_to_mount: Option<BuiltPack>,
     auto_builder: Option<B>,
@@ -225,7 +251,7 @@ impl NativeMod for LeonidaOutfitters {
         let studio_pages_id = cfg.register_bool(
             "studio_pages",
             "Wardrobe Studio Pages",
-            "Enable the pause-menu Wardrobe Studio row and wardrobe/salon/tattoo pages (takes effect at startup; requires wardrobe-studio or immersive-menu pack).",
+            "Enable the pause-menu Wardrobe Studio row and wardrobe/salon/tattoo pages (takes effect at startup; requires wardrobe-studio or immersive-menu pack; runtime fixes such as payout repair stay active even when off).",
             true,
             None,
             0,
@@ -355,10 +381,12 @@ impl NativeMod for LeonidaOutfitters {
             match ActiveArchives::install(&host, &built) {
                 Ok(active) => {
                     archives = Some(active);
-                    let start_wo = wo_enabled
-                        && built.meta.has_world_outfits()
-                        && built.places_file.is_some();
-                    let start_studio = studio_enabled && built.meta.has_studio_pages();
+                    let plan = plan_runtime(
+                        &built.meta,
+                        wo_enabled,
+                        built.places_file.is_some(),
+                        studio_enabled,
+                    );
                     if wo_enabled && built.meta.has_world_outfits() && built.places_file.is_none()
                     {
                         host.log(
@@ -366,7 +394,7 @@ impl NativeMod for LeonidaOutfitters {
                             "Leonida Outfitters: WorldOutfits_places.txt not found; world outfit spots inactive",
                         );
                     }
-                    if start_wo || start_studio {
+                    if plan.start_world_outfits || plan.start_studio_runtime {
                         let state_path = data_dir.join("WorldOutfits.state");
                         bridge::set_key_binds(&keybinds::active());
                         match NativeBridge::init(
@@ -377,26 +405,30 @@ impl NativeMod for LeonidaOutfitters {
                             built.places_file.as_deref(),
                             &state_path,
                             &built.meta.edition,
-                            start_wo,
-                            start_studio,
+                            plan.start_world_outfits,
+                            plan.start_studio_runtime,
+                            plan.enable_studio_pages,
                         ) {
                             Ok(nb) => {
                                 host.log(
                                     LogLevel::Info,
                                     &format!(
-                                        "Leonida Outfitters: runtime started (edition={}, studio={}, world_outfits={}, tattoo_overlaps={})",
+                                        "Leonida Outfitters: runtime started (edition={}, studio={}, pages={}, world_outfits={}, tattoo_overlaps={})",
                                         built.meta.edition,
                                         nb.studio_active(),
+                                        nb.pages_active(),
                                         nb.world_outfits_active(),
                                         crate::bridge::tattoo_overlap_count()
                                     ),
                                 );
                                 bridge = Some(nb);
                                 if built_just_now {
-                                    startup_notice = Some(
+                                    startup_notice = Some(if plan.enable_studio_pages {
                                         "Leonida Outfitters ready! Open Pause > Wardrobe Studio."
-                                            .to_owned(),
-                                    );
+                                            .to_owned()
+                                    } else {
+                                        "Leonida Outfitters ready!".to_owned()
+                                    });
                                 }
                             }
                             Err(err) => {
@@ -618,5 +650,64 @@ mod tests {
         assert!(!build_called);
         assert!(res.pack_to_mount.is_none());
         assert!(res.startup_notice.as_deref().unwrap_or("").contains("unsupported"));
+    }
+
+    #[test]
+    fn runtime_plan_starts_studio_runtime_on_every_edition_and_gates_pages() {
+        let meta = |edition: &str| PackMeta {
+            version: "2.2.0".to_owned(),
+            edition: edition.to_owned(),
+            built_at: "2026-12-30T00:00:00Z".to_owned(),
+        };
+
+        // Plain `immersive`: studio runtime (payoutfix, ownedindex, etc.) MUST run, pages OFF.
+        assert_eq!(
+            plan_runtime(&meta("immersive"), true, true, true),
+            RuntimePlan {
+                start_world_outfits: true,
+                start_studio_runtime: true,
+                enable_studio_pages: false,
+            }
+        );
+
+        // `immersive-menu` with pages toggled OFF: studio runtime MUST still run, pages OFF.
+        assert_eq!(
+            plan_runtime(&meta("immersive-menu"), true, true, false),
+            RuntimePlan {
+                start_world_outfits: true,
+                start_studio_runtime: true,
+                enable_studio_pages: false,
+            }
+        );
+
+        // `immersive-menu` with pages ON: both runtime and pages ON.
+        assert_eq!(
+            plan_runtime(&meta("immersive-menu"), true, true, true),
+            RuntimePlan {
+                start_world_outfits: true,
+                start_studio_runtime: true,
+                enable_studio_pages: true,
+            }
+        );
+
+        // `wardrobe-studio` with pages OFF: studio runtime MUST still run, pages OFF, no WO.
+        assert_eq!(
+            plan_runtime(&meta("wardrobe-studio"), true, true, false),
+            RuntimePlan {
+                start_world_outfits: false,
+                start_studio_runtime: true,
+                enable_studio_pages: false,
+            }
+        );
+
+        // `wardrobe-studio` with pages ON: runtime + pages ON, no WO.
+        assert_eq!(
+            plan_runtime(&meta("wardrobe-studio"), true, true, true),
+            RuntimePlan {
+                start_world_outfits: false,
+                start_studio_runtime: true,
+                enable_studio_pages: true,
+            }
+        );
     }
 }
