@@ -545,8 +545,10 @@ pub fn rewrite_pic_lists(
     Ok(())
 }
 
+pub type EntryPicLists = Vec<(u64, Option<u8>, Option<Vec<u64>>, Option<Vec<f32>>)>;
+
 /// Decodes every entry's `COL_PICS` and `COL_DENS` from `a`'s TOC (used for readback verification).
-pub fn read_pic_lists(exe: &Exe, a: &Archive) -> Result<HashMap<u64, (Option<Vec<u64>>, Option<Vec<f32>>)>> {
+pub fn read_pic_lists(exe: &Exe, a: &Archive) -> Result<EntryPicLists> {
     let (toc, raws) = a.raw_toc(exe)?;
     let n0 = a.header.chunk_dir_len() as usize;
     let b0 = 0x40 + align(n0 * 8, 16);
@@ -569,7 +571,7 @@ pub fn read_pic_lists(exe: &Exe, a: &Archive) -> Result<HashMap<u64, (Option<Vec
             names = (0..cnt).map(|i| rd64(c4, 8 + i * 8)).collect();
         }
     }
-    let mut out = HashMap::with_capacity(a.entries.len());
+    let mut out = Vec::with_capacity(a.entries.len());
     for (e, raw) in a.entries.iter().zip(&raws) {
         let pics = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_PICS) {
             let abs = rd32(v, 0) as usize;
@@ -601,7 +603,7 @@ pub fn read_pic_lists(exe: &Exe, a: &Archive) -> Result<HashMap<u64, (Option<Vec
         } else {
             None
         };
-        out.insert(e.name, (pics, dens));
+        out.push((e.name, e.ty, pics, dens));
     }
     Ok(out)
 }

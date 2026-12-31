@@ -428,7 +428,9 @@ def stage_setup_view(
     return view
 
 
-def apply_linux_store_hooks(setup, store_python: Path, active_groups: list) -> None:
+def apply_linux_store_hooks(
+    setup, store_python: Path, active_groups: list, sigterm_state: dict[str, bool]
+) -> None:
     """Adapt upstream `start_store` / `store_stop` for Linux:
     - Uses `store_python` (bundled portable Python or system Python with PIL + numpy).
     - Removes the Windows-only 120-char MAX_PATH restriction on the work folder.
@@ -452,33 +454,39 @@ def apply_linux_store_hooks(setup, store_python: Path, active_groups: list) -> N
                 f"there was not enough disk space for it ({setup.STORE_GB:.0f} GB)",
             )
         try:
-            with open(os.path.join(w, "store.log"), "w", encoding="utf-8") as f:
-                proc = subprocess.Popen(
-                    [
-                        str(store_python),
-                        "-I",
-                        "-X",
-                        "utf8",
-                        "-B",
-                        os.path.join(setup.STORE_DIR, "store_build.py"),
-                        setup.VICERPF,
-                        os.path.join(setup.HERE, "tools", "studio", "wssign.exe"),
-                        c.game,
-                        os.path.join(w, "w"),
-                        os.path.join(w, "o"),
-                    ],
-                    stdin=subprocess.DEVNULL,
-                    stdout=f,
-                    stderr=f,
-                    env={
-                        **os.environ,
-                        "PYTHONDONTWRITEBYTECODE": "1",
-                        **({"STORE_GENTLE": "1"} if setup.GENTLE else {}),
-                    },
-                    start_new_session=True,
-                )
-            active_groups.append((proc.pid, proc))
-            c.store_job = proc
+            sigterm_state["defer"] = True
+            try:
+                with open(os.path.join(w, "store.log"), "w", encoding="utf-8") as f:
+                    proc = subprocess.Popen(
+                        [
+                            str(store_python),
+                            "-I",
+                            "-X",
+                            "utf8",
+                            "-B",
+                            os.path.join(setup.STORE_DIR, "store_build.py"),
+                            setup.VICERPF,
+                            os.path.join(setup.HERE, "tools", "studio", "wssign.exe"),
+                            c.game,
+                            os.path.join(w, "w"),
+                            os.path.join(w, "o"),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        stdout=f,
+                        stderr=f,
+                        env={
+                            **os.environ,
+                            "PYTHONDONTWRITEBYTECODE": "1",
+                            **({"STORE_GENTLE": "1"} if setup.GENTLE else {}),
+                        },
+                        start_new_session=True,
+                    )
+                    active_groups.append((proc.pid, proc))
+                    c.store_job = proc
+            finally:
+                sigterm_state["defer"] = False
+            if sigterm_state["pending"]:
+                raise SystemExit("STOPPED: interrupted by SIGTERM")
             if setup.GENTLE:
                 c.store_job.wait(3600)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -695,6 +703,7 @@ def main() -> None:
     setup = load_upstream_setup(setup_py)
     setup.VICERPF = str(vicerpf_bin)
     active_groups: list[tuple[int, subprocess.Popen]] = []
+    sigterm_state = {"defer": False, "pending": False}
 
     if wssign_bin is not None:
         setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin, store_python)
@@ -704,7 +713,7 @@ def main() -> None:
         setup.CARS_DIR = str(setup_view / "tools" / "leonidacars")
         has_store_assets = (setup_py.parent / "tools" / "leonidastore" / "store_build.py").is_file()
         if has_store_assets and store_python is not None:
-            apply_linux_store_hooks(setup, store_python, active_groups)
+            apply_linux_store_hooks(setup, store_python, active_groups, sigterm_state)
         else:
             if has_store_assets and store_python is None:
                 print(
@@ -738,7 +747,11 @@ def main() -> None:
         active_groups.clear()
 
     def on_sigterm(_signum, _frame):
-        # Defer blocking process-group cleanup to the try/except/finally block.
+        # Defer blocking process-group cleanup to the try/except/finally block, and never
+        # interrupt the spawn-to-registration critical section.
+        if sigterm_state["defer"]:
+            sigterm_state["pending"] = True
+            return
         raise SystemExit("STOPPED: interrupted by SIGTERM")
 
     signal.signal(signal.SIGTERM, on_sigterm)

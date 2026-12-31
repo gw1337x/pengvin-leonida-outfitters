@@ -43,14 +43,23 @@ impl Write for Head {
     }
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
-/// Writes output into a sibling temporary path so an output equal to (or aliasing) the input archive
-/// can never truncate the source before reading it, then atomically renames after verification.
+/// Exclusively creates a sibling temporary file (`O_CREAT | O_EXCL`) so an output equal to
+/// (or aliasing) the input archive can never truncate the source or follow a pre-existing symlink,
+/// then atomically renames only after verification.
 struct TempOut(PathBuf);
 impl TempOut {
-    fn new(dst: &Path) -> Self {
+    fn create(dst: &Path) -> Result<(Self, std::fs::File)> {
         let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("out.rpf");
-        let tmp = dst.with_file_name(format!(".{name}.wssign-tmp-{}", std::process::id()));
-        Self(tmp)
+        let pid = std::process::id();
+        for n in 0..1024u32 {
+            let tmp = dst.with_file_name(format!(".{name}.wssign-tmp-{pid}-{n}"));
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+                Ok(f) => return Ok((Self(tmp), f)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        bail!("could not create unique temporary file next to {}", dst.display());
     }
     fn path(&self) -> &Path { &self.0 }
     fn commit(self, dst: &Path) -> Result<()> {
@@ -180,8 +189,9 @@ fn main() -> Result<()> {
                 like: vec![],
             };
             let dst = Path::new(s(3)?);
-            let tmp = TempOut::new(dst);
-            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(tmp.path())?)?;
+            let (tmp, mut out_f) = TempOut::create(dst)?;
+            rebuild_edit(&exe, &a, ch, &ed, &mut out_f)?;
+            drop(out_f);
             let c = read_back(&exe, tmp.path())?;
             ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
             for (name, ty, bytes) in &want {
@@ -214,8 +224,9 @@ fn main() -> Result<()> {
                 like,
             };
             let dst = Path::new(s(3)?);
-            let tmp = TempOut::new(dst);
-            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(tmp.path())?)?;
+            let (tmp, mut out_f) = TempOut::create(dst)?;
+            rebuild_edit(&exe, &a, ch, &ed, &mut out_f)?;
+            drop(out_f);
             let c = read_back(&exe, tmp.path())?;
             ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
             for (name, ty, bytes, virt) in &want {
@@ -249,9 +260,9 @@ fn main() -> Result<()> {
                 updates.insert(h, (pics, dens_v));
             }
             let dst = Path::new(s(3)?);
-            let tmp = TempOut::new(dst);
+            let (tmp, out_f) = TempOut::create(dst)?;
             {
-                let mut f = std::io::BufWriter::new(std::fs::File::create(tmp.path())?);
+                let mut f = std::io::BufWriter::new(out_f);
                 rewrite_pic_lists(&exe, &a, &updates, &mut f)?;
                 f.flush()?;
             }
@@ -263,13 +274,18 @@ fn main() -> Result<()> {
             }
             let got = read_pic_lists(&exe, &b)?;
             for (&h, (want_pics, want_dens)) in &updates {
-                let (got_pics, got_dens) = got.get(&h).with_context(|| format!("read back: {h:016x} missing"))?;
-                ensure!(got_pics.as_deref() == Some(want_pics.as_slice()), "read back: {h:016x} pictures differ");
-                let gd = got_dens.as_deref().with_context(|| format!("read back: {h:016x} density missing"))?;
-                ensure!(
-                    gd.len() == want_dens.len() && gd.iter().zip(want_dens).all(|(x, y)| x.to_bits() == y.to_bits()),
-                    "read back: {h:016x} density differs"
-                );
+                let mut matched = 0usize;
+                for (eh, _, got_pics, got_dens) in &got {
+                    if *eh != h { continue; }
+                    matched += 1;
+                    ensure!(got_pics.as_deref() == Some(want_pics.as_slice()), "read back: {h:016x} pictures differ");
+                    let gd = got_dens.as_deref().with_context(|| format!("read back: {h:016x} density missing"))?;
+                    ensure!(
+                        gd.len() == want_dens.len() && gd.iter().zip(want_dens).all(|(x, y)| x.to_bits() == y.to_bits()),
+                        "read back: {h:016x} density differs"
+                    );
+                }
+                ensure!(matched > 0, "read back: {h:016x} missing");
             }
             tmp.commit(dst)?;
             println!("{} of {} rows with their own list, all entries byte for byte the same", updates.len(), b.entries.len());
