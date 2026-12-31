@@ -283,7 +283,7 @@ const char *make_own_row(uint8_t *settings, uint8_t *insert_after) {
                 } else {
                     budget = 1500;
                     at = find_label(r.child, 0, budget, e);
-                    if (!at || !set_text(at, e, "PM_INDX_SET", "Wardrobe Studio")) {
+                    if (!at || !set_text(at, e, "PM_INDX_SET", "Leonida Outfitters")) {
                         err = "label";
                     } else {
                         reinterpret_cast<SetNameFn>(g_base + kSetNameRva)(at, "RawText", true);

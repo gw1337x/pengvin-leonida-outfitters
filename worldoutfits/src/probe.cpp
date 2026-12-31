@@ -105,7 +105,7 @@ bool menuOpen() { return lo_menu_open(); }
 bool checkBuild() {
     const uint32_t ver = getGameVersion();
     const uint32_t img = lo_title_image_size();
-    if (getGameBase() && ver == kBuild && img == kImageSize) return true;
+    if (getGameBase() && ver == kBuild && img >= kImageSize) return true;
     util::log("NOT on: made for build %u (image %X), this is %u (image %X)", kBuild, kImageSize, ver, img);
     return false;
 }

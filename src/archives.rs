@@ -1,9 +1,14 @@
-//! ABI v1.8 read-only archive overlays and the three `wsarchives` title hooks:
+//! ABI v1.8 read-only archive overlays and the five `wsarchives` title hooks:
 //! 1. Archive signature check bypass (`RVA 0x8EC200`, `sete dl` -> `xor dl, dl; nop`)
 //! 2. Add-on pack group runner (`RVA 0x2756D90`) — runs `GROUP_STARTUP` + `GROUP_DEFAULT` on
 //!    `wardrobe000` immediately before `story000` runs `GROUP_DEFAULT` (once per boot).
 //! 3. Item-database catalog keep-active (`RVA 0x58A5DF0`) — refuses `story000`'s overwrite of an
 //!    active `wardrobe000` catalog.
+//! 4. Award binder (`RVA 0x1EB6880`) — clears duplicate modifier links before binding so payouts
+//!    stay stock even with two item-database copies.
+//! 5. Unlock save writer (`RVA 0x2B26290`) — skips `0x80` transient entries and packs active
+//!    unlocks across the 4 save pages of 15,000 (up to 60,000 saved unlocks) so large tables
+//!    exceeding 60,000 total entries do not waste save slots on transient items.
 
 use std::panic::catch_unwind;
 use std::sync::OnceLock;
@@ -33,6 +38,25 @@ const SET_CATALOG_HEAD: [u8; 14] = [
     0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x02,
 ];
 
+const RVA_BIND_AWARDS: usize = 0x01EB_6880;
+const BIND_AWARDS_HEAD: [u8; 19] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xA8,
+    0x00, 0x00, 0x00,
+];
+
+const RVA_SAVE_UNLOCKS: usize = 0x02B2_6290;
+const SAVE_UNLOCKS_HEAD: [u8; 12] = [
+    0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x31, 0xF6,
+];
+const UNLOCK_PAGE_CAPACITY: u32 = 15_000;
+const UNLOCK_PAGES: u32 = 4;
+
+unsafe extern "C" {
+    fn lo_ensure_fault_guard();
+    fn lo_empty_award_links(root: *mut u8) -> i32;
+    fn lo_fill_unlock_page(table: *mut u8, page: u8, ids: *mut u8, flags: *mut u8) -> i32;
+}
+
 const PACK_STORY000: u32 = 0x5B5E_EFFE;
 const PACK_WARDROBE000: u32 = 0xCCFC_931A;
 const GROUP_STARTUP: u32 = 0x5BF6_578F;
@@ -44,8 +68,11 @@ const PREFIX_GAME: &str = "story000:/data/itemdatabase/";
 static ARCHIVE_HOST: OnceLock<Host> = OnceLock::new();
 static ORIG_RUN_GROUP: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SET_CATALOG: AtomicUsize = AtomicUsize::new(0);
+static ORIG_BIND_AWARDS: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SAVE_UNLOCKS: AtomicUsize = AtomicUsize::new(0);
 static ADDON_RAN: AtomicBool = AtomicBool::new(false);
 static GROUP_LOGS: AtomicU32 = AtomicU32::new(0);
+static UNLOCK_LOGS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigCheckState {
@@ -151,6 +178,8 @@ fn log_pack_state(host: &Host, mgr: u64, when: &str) {
 
 type RunGroupFn = unsafe extern "win64" fn(u64, u32, *mut u32) -> u8;
 type SetCatalogFn = unsafe extern "win64" fn(*mut u8, *mut u8) -> u8;
+type BindAwardsFn = unsafe extern "win64" fn(*mut u8);
+type SaveUnlocksFn = unsafe extern "win64" fn(*mut u8, u8, *mut u8, *mut u8);
 
 unsafe extern "win64" fn hk_run_group(mgr: u64, pack: u32, group: *mut u32) -> u8 {
     let orig_addr = ORIG_RUN_GROUP.load(Ordering::Acquire);
@@ -279,6 +308,76 @@ unsafe extern "win64" fn hk_set_catalog(slot: *mut u8, load: *mut u8) -> u8 {
     unsafe { orig(slot, load) }
 }
 
+unsafe extern "win64" fn hk_bind_awards(root: *mut u8) {
+    let orig_addr = ORIG_BIND_AWARDS.load(Ordering::Acquire);
+    if orig_addr == 0 {
+        return;
+    }
+    let emptied = if root.is_null() {
+        0
+    } else {
+        unsafe { lo_empty_award_links(root) }
+    };
+    let orig: BindAwardsFn = unsafe { std::mem::transmute(orig_addr) };
+    unsafe { orig(root) };
+    let _ = catch_unwind(|| {
+        if let Some(host) = ARCHIVE_HOST.get() {
+            if emptied < 0 {
+                host.log(LogLevel::Warn, "payouts: the award lists could not be read");
+            } else {
+                host.log(
+                    LogLevel::Info,
+                    &format!("payouts: modifiers linked, {emptied} list(s) emptied first"),
+                );
+            }
+        }
+    });
+}
+
+unsafe extern "win64" fn hk_save_unlocks(
+    table: *mut u8,
+    page: u8,
+    ids: *mut u8,
+    flags: *mut u8,
+) {
+    let orig_addr = ORIG_SAVE_UNLOCKS.load(Ordering::Acquire);
+    let saved = if table.is_null() || ids.is_null() || flags.is_null() {
+        -1
+    } else {
+        unsafe { lo_fill_unlock_page(table, page, ids, flags) }
+    };
+    if saved < 0 {
+        if orig_addr != 0 {
+            let orig: SaveUnlocksFn = unsafe { std::mem::transmute(orig_addr) };
+            unsafe { orig(table, page, ids, flags) };
+        }
+        let _ = catch_unwind(|| {
+            if let Some(host) = ARCHIVE_HOST.get() {
+                host.log(
+                    LogLevel::Warn,
+                    &format!(
+                        "unlocks: page {page}: the table could not be read, saved the title's way"
+                    ),
+                );
+            }
+        });
+        return;
+    }
+    let _ = catch_unwind(|| {
+        if page == 0
+            && let Some(host) = ARCHIVE_HOST.get()
+            && UNLOCK_LOGS.fetch_add(1, Ordering::Relaxed) < 20
+        {
+            let cap = UNLOCK_PAGE_CAPACITY * UNLOCK_PAGES;
+            let over = if (saved as u32) > cap { ": TOO MANY" } else { "" };
+            host.log(
+                LogLevel::Info,
+                &format!("unlocks: {saved} to save, room for {cap}{over}"),
+            );
+        }
+    });
+}
+
 pub trait ArchiveHost {
     fn title_base(&self) -> usize;
     fn title_image_size(&self) -> u32;
@@ -356,18 +455,20 @@ pub struct ActiveArchives {
     overlay_handles: Vec<u64>,
     run_group_handle: AtomicU64,
     set_catalog_handle: AtomicU64,
+    bind_awards_handle: AtomicU64,
+    save_unlocks_handle: AtomicU64,
 }
 
 impl ActiveArchives {
-    /// Installs ABI 1.8 file/folder overlays and the 3 archive hooks on title build 1.0.2.1.
-    /// Rolls back all overlays and hooks cleanly on any failure.
+    /// Installs ABI 1.8 file/folder overlays and the 5 archive hooks (4 detours + signature patch)
+    /// on title build 1.0.2.1. Rolls back all overlays and hooks cleanly on any failure.
     pub fn install(host: &Host, pack: &BuiltPack) -> Result<Self, String> {
         Self::install_with(host, pack)
     }
 
     pub fn install_with<H: ArchiveHost>(host: &H, pack: &BuiltPack) -> Result<Self, String> {
         if host.title_timestamp() != TITLE_BUILD_1_0_2_1_TIMESTAMP
-            || host.title_image_size() != TITLE_BUILD_1_0_2_1_IMAGE_SIZE
+            || host.title_image_size() < TITLE_BUILD_1_0_2_1_IMAGE_SIZE
         {
             return Err(format!(
                 "unsupported title build (timestamp {} / size 0x{:X}; expected {} / 0x{:X})",
@@ -429,8 +530,10 @@ impl ActiveArchives {
         // 3. Install ABI 1.6 chained detours BEFORE staging the signature patch so any detour
         // failure leaves no staged patch behind.
         host.bind_runtime_host();
+        unsafe { lo_ensure_fault_guard() };
         ADDON_RAN.store(false, Ordering::Release);
         GROUP_LOGS.store(0, Ordering::Relaxed);
+        UNLOCK_LOGS.store(0, Ordering::Relaxed);
 
         let run_handle = match host.install_detour(
             base + RVA_RUN_GROUP,
@@ -461,6 +564,39 @@ impl ActiveArchives {
         };
         host.log(LogLevel::Info, "catalogs: set-active detour installed (ABI 1.6 chain)");
 
+        let bind_handle = match host.install_detour(
+            base + RVA_BIND_AWARDS,
+            &BIND_AWARDS_HEAD,
+            hk_bind_awards as *const () as usize,
+            ORIG_BIND_AWARDS.as_ptr(),
+        ) {
+            Ok(h) => h,
+            Err(st) => {
+                host.remove_detour(cat_handle);
+                host.remove_detour(run_handle);
+                rollback_overlays(&overlay_handles);
+                return Err(format!("payouts binder detour install failed (status {st})"));
+            }
+        };
+        host.log(LogLevel::Info, "payouts: binder detour installed (ABI 1.6 chain)");
+
+        let unlocks_handle = match host.install_detour(
+            base + RVA_SAVE_UNLOCKS,
+            &SAVE_UNLOCKS_HEAD,
+            hk_save_unlocks as *const () as usize,
+            ORIG_SAVE_UNLOCKS.as_ptr(),
+        ) {
+            Ok(h) => h,
+            Err(st) => {
+                host.remove_detour(bind_handle);
+                host.remove_detour(cat_handle);
+                host.remove_detour(run_handle);
+                rollback_overlays(&overlay_handles);
+                return Err(format!("unlocks save writer detour install failed (status {st})"));
+            }
+        };
+        host.log(LogLevel::Info, "unlocks: save writer detour installed (ABI 1.6 chain)");
+
         // 4. Patch signature check last (irreversible stage_patch) only once all overlays and
         // detours succeeded.
         match sig_state {
@@ -469,6 +605,8 @@ impl ActiveArchives {
             }
             SigCheckState::NeedsPatch => {
                 if !host.stage_patch(sig_addr + 5, &SIG_PATCH_EXPECTED, &SIG_PATCH_NEW) {
+                    host.remove_detour(unlocks_handle);
+                    host.remove_detour(bind_handle);
                     host.remove_detour(cat_handle);
                     host.remove_detour(run_handle);
                     rollback_overlays(&overlay_handles);
@@ -486,6 +624,8 @@ impl ActiveArchives {
             overlay_handles,
             run_group_handle: AtomicU64::new(run_handle),
             set_catalog_handle: AtomicU64::new(cat_handle),
+            bind_awards_handle: AtomicU64::new(bind_handle),
+            save_unlocks_handle: AtomicU64::new(unlocks_handle),
         })
     }
 
@@ -494,6 +634,14 @@ impl ActiveArchives {
     }
 
     pub fn shutdown_with<H: ArchiveHost>(&self, host: &H) {
+        let unlocks_h = self.save_unlocks_handle.swap(0, Ordering::AcqRel);
+        if unlocks_h != 0 {
+            host.remove_detour(unlocks_h);
+        }
+        let bind_h = self.bind_awards_handle.swap(0, Ordering::AcqRel);
+        if bind_h != 0 {
+            host.remove_detour(bind_h);
+        }
         let cat_h = self.set_catalog_handle.swap(0, Ordering::AcqRel);
         if cat_h != 0 {
             host.remove_detour(cat_h);
@@ -599,7 +747,7 @@ mod tests {
             let pack = BuiltPack {
                 root: std::path::PathBuf::from("/tmp/mock-built"),
                 meta: crate::pack::PackMeta {
-                    version: "2.2.0".to_owned(),
+                    version: "2.4.0".to_owned(),
                     edition: "immersive".to_owned(),
                     built_at: String::new(),
                 },
@@ -692,11 +840,123 @@ mod tests {
         let active = ActiveArchives::install_with(&host, &pack).unwrap();
         assert!(*host.patched_sig.borrow());
         assert_eq!(host.overlays.borrow().len(), 2);
-        assert_eq!(host.detours.borrow().len(), 2);
+        assert_eq!(host.detours.borrow().len(), 4);
 
         active.shutdown_with(&host);
         assert!(host.overlays.borrow().is_empty());
         assert!(host.detours.borrow().is_empty());
+    }
+
+    #[test]
+    fn fourth_detour_failure_rolls_back_prior_detours_and_overlays() {
+        let (host, pack) = MockHost::new(None, Some(3));
+        let err = ActiveArchives::install_with(&host, &pack).err().unwrap();
+        assert!(err.contains("unlocks save writer detour"));
+        assert!(host.overlays.borrow().is_empty());
+        assert!(host.detours.borrow().is_empty());
+        assert!(!*host.patched_sig.borrow());
+    }
+
+    #[test]
+    fn fill_unlock_page_skips_transient_bit_and_paginates_cleanly() {
+        let mut flag_vals = [0x01u8, 0x80u8, 0x03u8, 0x81u8, 0x05u8];
+        #[repr(C)]
+        struct Entry {
+            id: u32,
+            _pad: u32,
+            flag_ptr: *mut u8,
+        }
+        let mut entries = [
+            Entry { id: 0x1111_0001, _pad: 0, flag_ptr: &raw mut flag_vals[0] },
+            Entry { id: 0x1111_0002, _pad: 0, flag_ptr: &raw mut flag_vals[1] }, // 0x80 skipped
+            Entry { id: 0, _pad: 0, flag_ptr: std::ptr::null_mut() },            // id==0 skipped
+            Entry { id: 0x1111_0003, _pad: 0, flag_ptr: &raw mut flag_vals[2] },
+            Entry { id: 0x1111_0004, _pad: 0, flag_ptr: &raw mut flag_vals[3] }, // 0x81 skipped
+            Entry { id: 0x1111_0005, _pad: 0, flag_ptr: &raw mut flag_vals[4] },
+        ];
+        #[repr(C)]
+        struct Table {
+            size: u32,
+            _pad: u32,
+            entries: *mut Entry,
+        }
+        let mut table = Table {
+            size: entries.len() as u32,
+            _pad: 0,
+            entries: entries.as_mut_ptr(),
+        };
+        let mut ids = vec![0u8; (UNLOCK_PAGE_CAPACITY as usize + 1) * 4];
+        let mut flags = vec![0u8; UNLOCK_PAGE_CAPACITY as usize + 4];
+        let saved = unsafe {
+            lo_fill_unlock_page(
+                (&raw mut table).cast(),
+                0,
+                ids.as_mut_ptr(),
+                flags.as_mut_ptr(),
+            )
+        };
+        assert_eq!(saved, 3);
+        let id_count = u32::from_le_bytes(ids[60_000..60_004].try_into().unwrap());
+        let flag_count = u32::from_le_bytes(flags[15_000..15_004].try_into().unwrap());
+        assert_eq!(id_count, 3);
+        assert_eq!(flag_count, 3);
+        assert_eq!(u32::from_le_bytes(ids[0..4].try_into().unwrap()), 0x1111_0001);
+        assert_eq!(u32::from_le_bytes(ids[4..8].try_into().unwrap()), 0x1111_0003);
+        assert_eq!(u32::from_le_bytes(ids[8..12].try_into().unwrap()), 0x1111_0005);
+        assert_eq!(&flags[0..3], &[0x01, 0x03, 0x05]);
+    }
+
+    #[test]
+    fn fill_unlock_page_handles_all_transient_and_empty_tables() {
+        let mut flag_vals = [0x80u8, 0x81u8];
+        #[repr(C)]
+        struct Entry {
+            id: u32,
+            _pad: u32,
+            flag_ptr: *mut u8,
+        }
+        let mut entries = [
+            Entry { id: 0, _pad: 0, flag_ptr: std::ptr::null_mut() },
+            Entry { id: 0x2222_0001, _pad: 0, flag_ptr: &raw mut flag_vals[0] },
+            Entry { id: 0x2222_0002, _pad: 0, flag_ptr: &raw mut flag_vals[1] },
+        ];
+        #[repr(C)]
+        struct Table {
+            size: u32,
+            _pad: u32,
+            entries: *mut Entry,
+        }
+        let mut table = Table {
+            size: entries.len() as u32,
+            _pad: 0,
+            entries: entries.as_mut_ptr(),
+        };
+        let mut ids = vec![0xAAu8; (UNLOCK_PAGE_CAPACITY as usize + 1) * 4];
+        let mut flags = vec![0xBBu8; UNLOCK_PAGE_CAPACITY as usize + 4];
+        let saved = unsafe {
+            lo_fill_unlock_page(
+                (&raw mut table).cast(),
+                0,
+                ids.as_mut_ptr(),
+                flags.as_mut_ptr(),
+            )
+        };
+        assert_eq!(saved, 0);
+        assert_eq!(u32::from_le_bytes(ids[60_000..60_004].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(flags[15_000..15_004].try_into().unwrap()), 0);
+
+        // Null flag_ptr on a non-zero id must fail cleanly with -1.
+        entries[1].flag_ptr = std::ptr::null_mut();
+        table.entries = entries.as_mut_ptr();
+        let failed = unsafe {
+            lo_fill_unlock_page(
+                (&raw mut table).cast(),
+                0,
+                ids.as_mut_ptr(),
+                flags.as_mut_ptr(),
+            )
+        };
+        assert_eq!(failed, -1);
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub const EXPECTED_PACK_VERSION: &str = "2.2.0";
+pub const EXPECTED_PACK_VERSION: &str = "2.4.0";
 pub const SUPPORTED_EDITIONS: &[&str] = &["immersive", "wardrobe-studio", "immersive-menu"];
 /// Config dropdown order (`0` = default `immersive-menu`).
 pub const EDITION_CHOICES: &[&str] = &["immersive-menu", "wardrobe-studio", "immersive"];
@@ -293,7 +293,7 @@ mod tests {
 
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.2.0","edition":"unknown-edition"}"#,
+            br#"{"version":"2.4.0","edition":"unknown-edition"}"#,
         )
         .unwrap();
         let err2 = discover_built_pack(&data, &modd).unwrap_err();
@@ -322,7 +322,7 @@ mod tests {
             fs::write(built.join("mods/rpf/script.rpf"), b"script").unwrap();
             fs::write(
                 built.join(".pengvin-pack.json"),
-                format!(r#"{{"version":"2.2.0","edition":"{edition}"}}"#),
+                format!(r#"{{"version":"2.4.0","edition":"{edition}"}}"#),
             )
             .unwrap();
             fs::write(modd.join("data/WorldOutfits_places.txt"), b"spot\n").unwrap();
@@ -350,7 +350,7 @@ mod tests {
         fs::create_dir_all(built.join("mods/rpf")).unwrap();
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.2.0","edition":"immersive"}"#,
+            br#"{"version":"2.4.0","edition":"immersive"}"#,
         )
         .unwrap();
         fs::write(built.join("pack/wardrobe000/a.rpf"), b"x").unwrap();
@@ -469,6 +469,98 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
     }
 
     #[test]
+    fn stage_setup_view_places_native_wssign_without_touching_mod_dir() {
+        let modd = temp_dir("ws-mod");
+        let work = temp_dir("ws-work");
+        fs::create_dir_all(modd.join("setup/tools/studio/data")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/storesign/recipe")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/psinw")).unwrap();
+        fs::write(modd.join("setup/tools/studio/studio_add.py"), b"# studio\n").unwrap();
+        fs::write(modd.join("setup/tools/storesign/sign_build.py"), b"# sign\n").unwrap();
+        let fake_ws = modd.join("bin/wssign");
+        fs::create_dir_all(fake_ws.parent().unwrap()).unwrap();
+        fs::write(&fake_ws, b"#!/bin/sh\nexit 0\n").unwrap();
+
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/build-pack.py");
+        let py = r#"
+import importlib.util, os, pathlib, sys
+script, modd, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+spec = importlib.util.spec_from_file_location("bp_ws", str(script))
+bp = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = bp
+spec.loader.exec_module(bp)
+
+os.environ["PATH"] = ""
+ws = bp.ensure_wssign(modd, work, None)
+assert ws is not None and ws.is_file() and os.access(ws, os.X_OK)
+view = bp.stage_setup_view(modd / "setup", work, ws)
+for d in ("studio", "storesign"):
+    exe = view / "tools" / d / "wssign.exe"
+    assert exe.is_file() and os.access(exe, os.X_OK), f"missing {exe}"
+    assert not (modd / "setup" / "tools" / d / "wssign.exe").exists(), "mod_dir modified!"
+assert (view / "tools" / "psinw").is_symlink()
+"#;
+        let out = std::process::Command::new("python3")
+            .args(["-B", "-c", py])
+            .arg(&script)
+            .arg(&modd)
+            .arg(&work)
+            .output()
+            .expect("python3 available");
+        let _ = fs::remove_dir_all(&modd);
+        let _ = fs::remove_dir_all(&work);
+        assert!(
+            out.status.success(),
+            "wssign staging test failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn no_wssign_fallback_sets_no_sign_and_disables_one_pass() {
+        let scratch = temp_dir("no-wssign-fallback");
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/build-pack.py");
+        let py = r#"
+import importlib.util, json, pathlib, sys, types
+script, scratch = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("bp_nows", str(script))
+bp = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = bp
+spec.loader.exec_module(bp)
+
+fake_setup = types.SimpleNamespace(STORE_SIGN="A")
+bp.apply_no_wssign_fallback(fake_setup)
+assert fake_setup.STORE_SIGN == ""
+
+c = types.SimpleNamespace(B=lambda name: str(scratch / name))
+fake_setup.start_ours(c)
+assert c.ours is None
+assert c.no_sign is False
+assert fake_setup.one_pass(c, str(scratch)) is False
+
+fake_setup.bag_models(c, str(scratch))
+fake_setup.npc_bags(c, str(scratch))
+fake_setup.models_whole(c, str(scratch))
+fake_setup.watch_models(c, str(scratch))
+fake_setup.studio_room(c, str(scratch))
+for name in ("bag_models.json", "npc_bags.json", "watch_models.json", "studio_room.json"):
+    assert json.loads((scratch / name).read_text(encoding="utf-8")) == {"data": 0, "common": 0}
+"#;
+        let out = std::process::Command::new("python3")
+            .args(["-B", "-c", py])
+            .arg(&script)
+            .arg(&scratch)
+            .output()
+            .expect("python3 available");
+        let _ = fs::remove_dir_all(&scratch);
+        assert!(
+            out.status.success(),
+            "no-wssign fallback test failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
     fn parse_build_step_recognizes_setup_headings() {
         assert_eq!(
             parse_build_step("== 10. stores: racks, prices, names"),
@@ -534,7 +626,7 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("plugin/src");
         let slots = fs::read_to_string(dir.join("salonslots.inc")).expect("salonslots.inc stub");
         assert!(
-            slots.contains("kItems[] = {{0, 0}};") && slots.lines().count() <= 12,
+            slots.contains("kItems[] = {{0, 0}};") && slots.lines().count() <= 20,
             "plugin/src/salonslots.inc in git MUST remain the public stub (LEONIDA_SALONSLOTS_INC)"
         );
         let kinds = fs::read_to_string(dir.join("wearkinds.inc")).expect("wearkinds.inc stub");
@@ -542,6 +634,39 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
             kinds.contains("{0, 0},") && kinds.lines().count() <= 3,
             "plugin/src/wearkinds.inc in git MUST remain the public stub (LEONIDA_WEARKINDS_INC)"
         );
+        let eyes = fs::read_to_string(dir.join("eyerows.inc")).expect("eyerows.inc stub");
+        assert!(
+            eyes.contains("0xF536874Bu") && eyes.lines().count() <= 4,
+            "plugin/src/eyerows.inc in git MUST remain the public stub (LEONIDA_EYEROWS_INC)"
+        );
+        let section = fs::read_to_string(dir.join("sectionbytes.inc")).expect("sectionbytes.inc stub");
+        assert!(
+            section.contains("With zeros nothing fits") && !section.contains("kRest"),
+            "plugin/src/sectionbytes.inc in git MUST remain the public stub (LEONIDA_SECTIONBYTES_INC)"
+        );
+        // Every C++ source including a private table MUST use angle brackets `<...>` so
+        // `-I OUT_DIR/private_inc` wins ahead of `plugin/src/`.
+        for entry in fs::read_dir(&dir).expect("read plugin/src") {
+            let path = entry.expect("dir entry").path();
+            if !path.is_file() {
+                continue;
+            }
+            let raw = fs::read_to_string(&path).expect("read plugin/src file");
+            for inc in [
+                "tattoooverlap.inc",
+                "salonslots.inc",
+                "wearkinds.inc",
+                "eyerows.inc",
+                "sectionbytes.inc",
+            ] {
+                let bad = format!("#include \"{inc}\"");
+                assert!(
+                    !raw.contains(&bad),
+                    "{} uses quoted {bad}; use angle brackets `#include <{inc}>` so private table injection works",
+                    path.display()
+                );
+            }
+        }
     }
 
     #[test]

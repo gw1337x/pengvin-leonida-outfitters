@@ -466,6 +466,7 @@ impl AutoBuilder {
         let data_s = data_dir.to_string_lossy().into_owned();
         let argv = [
             "python3",
+            "-B",
             "-u",
             script_s.as_str(),
             "--title-dir",

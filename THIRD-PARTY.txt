@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This unofficial PengVIn Linux port of **Leonida Outfitters** (`2.2.0`) preserves
+This unofficial PengVIn Linux port of **Leonida Outfitters** (`2.4.0`) preserves
 SirReborn's `LICENSE` and `TERMS.md` / `TERMS.txt` (with written permission in
 https://github.com/SirReborn/leonida-outfitters/issues/11) and includes or
 derives from the following third-party components:
@@ -23,11 +23,14 @@ derives from the following third-party components:
    - Origin: Kerosene (`https://github.com/ACDevkit/Kerosene`, MIT License,
      Copyright (c) 2026 ACDevkit and the Kerosene contributors; full text in
      `licenses/LICENSE-Kerosene.txt` and `worldoutfits/LICENSE-KEROSENE.txt`).
-3. **vicerpf**
-   (built for Linux at pinned commit `144a3d80cf8a8468e50ae70cc5b759322af81def`
-   with upstream's `wardrobe-studio.patch`; prebuilt Linux releases bundle the
-   compiled `bin/vicerpf` binary alongside `licenses/LICENSE-vicerpf.txt`, while
-   source builds compile it via `scripts/build-pack.py`)
+3. **vicerpf & wssign**
+   (`vicerpf` built for Linux at pinned commit
+   `144a3d80cf8a8468e50ae70cc5b759322af81def` with upstream's
+   `wardrobe-studio.patch`; `wssign` built for Linux from upstream's `wssign/`
+   using its MIT-licensed `vicerpf-core`; prebuilt Linux releases bundle the
+   compiled `bin/vicerpf` and `bin/wssign` binaries alongside
+   `licenses/LICENSE-vicerpf.txt`, while source builds compile them via
+   `scripts/build-pack.py`)
    - Origin: `https://github.com/0x000NULL/vicerpf` (MIT License, Copyright (c)
      2026 Ethan Aldrich; full text in `licenses/LICENSE-vicerpf.txt`).
 
@@ -41,8 +44,8 @@ derives from the following third-party components:
 
 5. **Upstream recipe, setup scripts, choice-box logos, and world outfit locations**
    - Fetched directly from SirReborn's official GitHub release zip
-     `leonida-outfitters-2.2.0.zip` by the PengVIn mod browser (SHA-256
+     `leonida-outfitters-2.4.0.zip` by the PengVIn mod browser (SHA-256
      verified; not re-hosted in this repository).
-   - Origin: `https://github.com/SirReborn/leonida-outfitters/releases/tag/v2.2.0`
+   - Origin: `https://github.com/SirReborn/leonida-outfitters/releases/tag/v2.4.0`
      (Copyright (c) 2026 SirReborn; see `TERMS.md` / `TERMS.txt` and
      `upstream-THIRD-PARTY.txt`).

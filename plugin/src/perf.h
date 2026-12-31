@@ -12,15 +12,18 @@
 
 namespace perf {
 enum Place : uint16_t {
-    kOwnedTick, kPayout, kUi, kShop, kPauseRow, kChoiceBox, kSalon, kTattoo, kTattooStudio,
-    kStudio, kPhone, kRoom, kRoomAhead, kVest, kTakeOff, kWornKits, kViewFix, kRingView, kBodyHide,
-    kWearAny, kNoFill, kAutoAdd, kSlotMove, kLoad, kPageStep, kGuestStep, kPageLook, kScanHeaps,
-    kScanNatives, kScanScripts, kPagePreload, kPageOpen, kPageTick, kPageCall, kOwnedBuild,
-    kUiFrame, kOtherPlugins, kLogLine, kStoreSave, kRoomPlan, kRoomProp, kRoomHelper, kWorker,
-    kEarlyThread, kKeys, kHookCarrier, kHookCashBefore, kHookCashAfter, kHookKitStyles,
-    kHookWornStyle, kHookKeyState, kHookBodyKits, kHookLookFill, kHookWearAny, kHookGetItem,
-    kHookPageSend, kHookLabel, kHookCopySet, kHookKinds, kHookCopyWorn, kHookWornPieces,
-    kHookRingInfo, kHookBone, kHookChild, kHookParent, kHookRoom, kMonitor,
+    kOwnedTick, kPayout, kUi, kShop, kPagePieces, kPauseRow, kChoiceBox, kSalon, kTattoo,
+    kTattooStudio, kRealSalon, kStudio, kVault, kPhone, kStoreStaff, kStaffFiber, kStoreCars,
+    kRoom, kRoomAhead, kVest, kTakeOff, kWheelKeep, kWornKits, kWardrobeOpen, kViewFix, kRingView,
+    kBodyHide, kLashes, kSalonWords, kWearAny, kNoFill, kHolster, kClothesWheel, kAutoAdd,
+    kSlotMove, kUpdateCheck, kLoad, kPageStep, kGuestStep, kPageLook, kScanHeaps, kScanNatives,
+    kScanScripts, kPagePreload, kPageOpen, kPageTick, kPageCall, kOwnedBuild, kUiFrame,
+    kOtherPlugins, kLogLine, kStoreSave, kRoomPlan, kRoomProp, kRoomHelper, kWorker, kEarlyThread,
+    kKeys, kHookCarrier, kHookCashBefore, kHookCashAfter, kHookKitStyles, kHookWornStyle,
+    kHookKeyState, kHookBodyKits, kHookLookFill, kHookWearAny, kHookGetItem, kHookPageSend,
+    kHookLabel, kHookCopySet, kHookKinds, kHookCopyWorn, kHookVestOff, kHookEyeLooks,
+    kHookWornPieces, kHookWardrobe, kHookLashes, kHookHolster, kHookSalonWords, kHookRingInfo,
+    kHookBone, kHookChild, kHookParent, kHookRoom, kMonitor,
     kPlaces
 };
 

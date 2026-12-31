@@ -92,7 +92,7 @@ bool ready() {
     if (!g_base) { step("the game isn't there yet"); return false; }
     g_state = -1;
     step("needs game build 1.0.2.1");
-    if (getGameVersion() != kStamp || lo_title_image_size() != kImageSize) return false;
+    if (getGameVersion() != kStamp || lo_title_image_size() < kImageSize) return false;
     bool ok = readable(g_base + kPedPool, 8);
     for (const Routine& r : kR) ok = usable(r) && ok;
     for (uint64_t n : kNatives)

@@ -57,8 +57,48 @@ std::string g_edition;
 bool g_runtime_ready = false;
 
 // ---- Fault guard (SIGSEGV / SIGBUS) ---------------------------------------------------------
-thread_local LoGuard *volatile g_scope __attribute__((tls_model("initial-exec"))) = nullptr;
+// Uses a lock-free per-TID slot table rather than `initial-exec` TLS so the `.so` never emits
+// `DF_STATIC_TLS` (preventing glibc static-TLS exhaustion on `dlopen`), while remaining 100%
+// async-signal-safe inside `on_fault`.
+constexpr size_t kGuardSlots = 256;
+struct GuardSlot {
+    std::atomic<uint32_t> tid{0};
+    std::atomic<LoGuard *> scope{nullptr};
+    uint32_t disarms = 0;
+};
+GuardSlot g_guard_slots[kGuardSlots];
 thread_local uint32_t g_last_code = 0;
+
+static inline uint32_t guard_tid() {
+    return static_cast<uint32_t>(syscall(SYS_gettid));
+}
+
+GuardSlot *find_guard_slot(uint32_t tid) {
+    if (tid == 0) return nullptr;
+    const size_t start = (tid * 2654435761u) & (kGuardSlots - 1);
+    for (size_t i = 0; i < kGuardSlots; ++i) {
+        GuardSlot &s = g_guard_slots[(start + i) & (kGuardSlots - 1)];
+        if (s.tid.load(std::memory_order_acquire) == tid) return &s;
+    }
+    return nullptr;
+}
+
+GuardSlot *acquire_guard_slot(uint32_t tid) {
+    if (tid == 0) return nullptr;
+    if (GuardSlot *existing = find_guard_slot(tid)) return existing;
+    const size_t start = (tid * 2654435761u) & (kGuardSlots - 1);
+    for (size_t i = 0; i < kGuardSlots; ++i) {
+        GuardSlot &s = g_guard_slots[(start + i) & (kGuardSlots - 1)];
+        uint32_t expected = 0;
+        if (s.tid.compare_exchange_strong(expected, tid, std::memory_order_acq_rel,
+                                          std::memory_order_relaxed)) {
+            s.scope.store(nullptr, std::memory_order_relaxed);
+            s.disarms = 0;
+            return &s;
+        }
+    }
+    return nullptr;
+}
 
 struct CodeRange {
     uintptr_t lo;
@@ -73,7 +113,13 @@ struct sigaction g_prev_sig[2];  // 0 = SIGSEGV, 1 = SIGBUS
 bool g_sig_installed = false;
 
 [[noreturn]] __attribute__((force_align_arg_pointer, noinline)) void resume_guard() {
-    siglongjmp(g_scope->state, 1);
+    GuardSlot *s = find_guard_slot(guard_tid());
+    LoGuard *g = s ? s->scope.load(std::memory_order_acquire) : nullptr;
+    if (g) {
+        g_last_code = g->code;
+        siglongjmp(g->state, 1);
+    }
+    _exit(139);
 }
 
 bool in_guarded_code(uintptr_t pc) {
@@ -116,11 +162,11 @@ void chain_signal(int sig, siginfo_t *info, void *uc) {
 void on_fault(int sig, siginfo_t *info, void *ucv) {
     const int saved_errno = errno;
     auto *uc = static_cast<ucontext_t *>(ucv);
-    LoGuard *g = g_scope;
+    GuardSlot *s = find_guard_slot(guard_tid());
+    LoGuard *g = s ? s->scope.load(std::memory_order_acquire) : nullptr;
     if (g && g->armed && should_catch(sig, info, uc)) {
         g->armed = false;
         g->code = (sig == SIGSEGV) ? 0xC0000005u : 0xC0000006u;
-        g_last_code = g->code;
         uc->uc_mcontext.gregs[REG_RIP] =
             static_cast<greg_t>(reinterpret_cast<uintptr_t>(&resume_guard));
         errno = saved_errno;
@@ -186,9 +232,28 @@ void install_signal_guard() {
 }
 
 struct ScopedDisarm {
-    LoGuard *saved;
-    ScopedDisarm() : saved(g_scope) { g_scope = nullptr; }
-    ~ScopedDisarm() { g_scope = saved; }
+    GuardSlot *slot = nullptr;
+    LoGuard *saved = nullptr;
+    ScopedDisarm() {
+        GuardSlot *s = find_guard_slot(guard_tid());
+        if (s) {
+            LoGuard *cur = s->scope.load(std::memory_order_relaxed);
+            if (cur != nullptr) {
+                slot = s;
+                ++slot->disarms;
+                saved = slot->scope.exchange(nullptr, std::memory_order_acq_rel);
+            }
+        }
+    }
+    ~ScopedDisarm() {
+        if (slot) {
+            slot->scope.store(saved, std::memory_order_release);
+            --slot->disarms;
+            if (saved == nullptr && slot->disarms == 0) {
+                slot->tid.store(0, std::memory_order_release);
+            }
+        }
+    }
 };
 
 // ---- Native invocation state (script thread only) -------------------------------------------
@@ -336,18 +401,24 @@ bool g_pause_row_active = false;
 extern "C" {
 
 void lo_guard_push(LoGuard *g) {
-    g->prev = g_scope;
+    GuardSlot *s = acquire_guard_slot(guard_tid());
+    g->prev = s ? s->scope.load(std::memory_order_relaxed) : nullptr;
     g->code = 0;
-    g->armed = true;
-    g->pushed = true;
-    g_scope = g;
+    g->armed = (s != nullptr);
+    g->pushed = (s != nullptr);
+    if (s) s->scope.store(g, std::memory_order_release);
 }
 
 void lo_guard_pop(LoGuard *g) {
     g->armed = false;
     if (g->pushed) {
         g->pushed = false;
-        g_scope = g->prev;
+        if (GuardSlot *s = find_guard_slot(guard_tid())) {
+            s->scope.store(g->prev, std::memory_order_release);
+            if (g->prev == nullptr && s->disarms == 0) {
+                s->tid.store(0, std::memory_order_release);
+            }
+        }
     }
 }
 
@@ -771,11 +842,15 @@ uint64_t *nativeCall(void) {
             g_native_ret,
             kMaxNativeResults);
     }
-    if (!ok && g_scope && g_scope->armed) {
-        g_scope->armed = false;
-        g_scope->code = 0xC0000005u;
-        g_last_code = g_scope->code;
-        siglongjmp(g_scope->state, 1);
+    if (!ok) {
+        GuardSlot *s = find_guard_slot(guard_tid());
+        LoGuard *g = s ? s->scope.load(std::memory_order_acquire) : nullptr;
+        if (g && g->armed) {
+            g->armed = false;
+            g->code = 0xC0000005u;
+            g_last_code = g->code;
+            siglongjmp(g->state, 1);
+        }
     }
     return g_native_ret;
 }
@@ -1144,6 +1219,71 @@ size_t lo_env_get(const char *name, char *out, size_t cap) {
     }
     memcpy(out, v.data(), v.size() + 1);
     return v.size();
+}
+
+void lo_ensure_fault_guard(void) {
+    install_signal_guard();
+}
+
+int lo_empty_award_links(uint8_t *root) {
+    if (!root) return 0;
+    volatile int emptied = 0;
+    LO_TRY {
+        uint8_t *awards = *reinterpret_cast<uint8_t **>(root + 0x18);
+        const uint16_t count = *reinterpret_cast<uint16_t *>(root + 0x20);
+        for (uint32_t a = 0; awards && a < count; ++a) {
+            uint8_t *award = awards + static_cast<size_t>(a) * 0x70;
+            uint8_t *rows = *reinterpret_cast<uint8_t **>(award + 0x20);
+            const uint16_t n = *reinterpret_cast<uint16_t *>(award + 0x28);
+            for (uint32_t i = 0; rows && i < n; ++i) {
+                uint32_t *links = reinterpret_cast<uint32_t *>(rows + static_cast<size_t>(i) * 0x30 + 0x24);
+                if (*links != 0) {
+                    *links = 0;
+                    emptied = emptied + 1;
+                }
+            }
+        }
+    } LO_EXCEPT {
+        emptied = -1;
+    } LO_END_TRY;
+    return emptied;
+}
+
+int lo_fill_unlock_page(uint8_t *table, uint8_t page, uint8_t *ids, uint8_t *flags) {
+    if (!table || !ids || !flags) return -1;
+    constexpr uint32_t kUnlockPage = 15000;
+    volatile int result = -1;
+    LO_TRY {
+        const uint32_t size = *reinterpret_cast<uint32_t *>(table);
+        uint8_t *e = *reinterpret_cast<uint8_t **>(table + 8);
+        const uint32_t from = static_cast<uint32_t>(page) * kUnlockPage;
+        uint32_t saved = 0, n = 0;
+        bool ok = true;
+        for (uint32_t i = 0; e && i < size; ++i, e += 0x10) {
+            const uint32_t id = *reinterpret_cast<uint32_t *>(e);
+            if (!id) continue;
+            uint8_t *flag_ptr = *reinterpret_cast<uint8_t **>(e + 8);
+            if (!flag_ptr) {
+                ok = false;
+                break;
+            }
+            const uint8_t flag = *flag_ptr;
+            if (flag & 0x80) continue;
+            if (saved >= from && n < kUnlockPage) {
+                memcpy(ids + static_cast<size_t>(n) * 4, &id, sizeof(id));
+                flags[n++] = flag;
+            }
+            ++saved;
+        }
+        if (ok) {
+            memcpy(ids + static_cast<size_t>(kUnlockPage) * 4, &n, sizeof(n));
+            memcpy(flags + static_cast<size_t>(kUnlockPage), &n, sizeof(n));
+            result = static_cast<int>(saved);
+        }
+    } LO_EXCEPT {
+        result = -1;
+    } LO_END_TRY;
+    return result;
 }
 
 }  // extern "C"

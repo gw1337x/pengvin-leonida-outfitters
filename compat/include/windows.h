@@ -8,7 +8,13 @@
 #include <cstring>
 #include <ctime>
 #include <cwchar>
+#include <pthread.h>
 #include <string>
+
+typedef pthread_mutex_t SRWLOCK;
+#define SRWLOCK_INIT PTHREAD_MUTEX_INITIALIZER
+static inline void AcquireSRWLockExclusive(SRWLOCK *lock) { pthread_mutex_lock(lock); }
+static inline void ReleaseSRWLockExclusive(SRWLOCK *lock) { pthread_mutex_unlock(lock); }
 
 typedef void *HMODULE;
 typedef void *HWND;

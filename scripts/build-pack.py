@@ -2,11 +2,12 @@
 """Linux pack builder for Leonida Outfitters (PengVIn ABI 1.8).
 
 Runs SirReborn's unmodified `setup/setup.py` (and `setup/icons.py` for editions
-with pause-menu pages) on Linux using a native Linux build of `vicerpf` (MIT,
+with pause-menu pages) on Linux using native Linux builds of `vicerpf` (MIT,
 pinned commit 144a3d80cf8a8468e50ae70cc5b759322af81def +
-`setup/tools/vicerpf/wardrobe-studio.patch`), building into a staging directory
-and atomically swapping into `<data_dir>/built/` without touching the title
-folder on disk.
+`setup/tools/vicerpf/wardrobe-studio.patch`) and `wssign` (for the furnished
+studio room, store signage, backpacks, and street bags), building into a staging
+directory and atomically swapping into `<data_dir>/built/` without touching the
+title folder or mod install directory on disk.
 """
 
 from __future__ import annotations
@@ -26,8 +27,14 @@ from pathlib import Path
 
 VICERPF_REPO = "https://github.com/0x000NULL/vicerpf.git"
 VICERPF_REV = "144a3d80cf8a8468e50ae70cc5b759322af81def"
-PACK_VERSION = "2.2.0"
+PACK_VERSION = "2.4.0"
 SUPPORTED_EDITIONS = ("immersive", "wardrobe-studio", "immersive-menu")
+WSSIGN_TOOLS = ("storesign", "bagmodels", "npcbags", "studio")
+# Decor District custom store (needs Windows-bundled Pillow/NumPy + Windows subprocess flags) and
+# its 2 vehicles (needs Windows-only vehpack.exe / signtrial.exe) are left out on Linux; all
+# clothes are sold in the Ocean Beach store (with our signage) just as upstream does when those
+# two add-ons are unchecked.
+LINUX_LEAVE_OUT = ("new_store", "store_cars")
 
 
 def vicerpf_cache_path(data_dir: Path, patch_path: Path) -> Path:
@@ -35,6 +42,31 @@ def vicerpf_cache_path(data_dir: Path, patch_path: Path) -> Path:
     if patch_path.is_file():
         patch_tag = hashlib.sha256(patch_path.read_bytes()).hexdigest()[:8]
     return data_dir / "bin" / f"vicerpf-{VICERPF_REV[:10]}-{patch_tag}"
+
+
+def wssign_cache_path(data_dir: Path, wssign_src: Path) -> Path:
+    h = hashlib.sha256()
+    if wssign_src.is_dir():
+        for p in sorted(wssign_src.rglob("*")):
+            if "target" in p.relative_to(wssign_src).parts or not p.is_file():
+                continue
+            if p.suffix == ".rs" or p.name in ("Cargo.toml", "Cargo.lock"):
+                h.update(p.relative_to(wssign_src).as_posix().encode("utf-8"))
+                h.update(b"\0")
+                h.update(p.read_bytes())
+                h.update(b"\0")
+    return data_dir / "bin" / f"wssign-{h.hexdigest()[:10]}"
+
+
+def ensure_executable_copy(src: Path, dst: Path) -> Path:
+    if os.access(src, os.X_OK):
+        return src
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst.with_suffix(".tmp")
+    shutil.copy2(src, tmp_dst)
+    tmp_dst.chmod(0o755)
+    tmp_dst.replace(dst)
+    return dst
 
 
 def ensure_vicerpf(mod_dir: Path, bin_path: Path, patch_path: Path, explicit: str | None) -> Path:
@@ -51,15 +83,7 @@ def ensure_vicerpf(mod_dir: Path, bin_path: Path, patch_path: Path, explicit: st
         return p
     bundled = mod_dir / "bin" / "vicerpf"
     if bundled.is_file():
-        if os.access(bundled, os.X_OK):
-            return bundled
-        bin_path.parent.mkdir(parents=True, exist_ok=True)
-        local_copy = bin_path.parent / "vicerpf-bundled"
-        tmp_dst = local_copy.with_suffix(".tmp")
-        shutil.copy2(bundled, tmp_dst)
-        tmp_dst.chmod(0o755)
-        tmp_dst.replace(local_copy)
-        return local_copy
+        return ensure_executable_copy(bundled, bin_path.parent / "vicerpf-bundled")
     if bin_path.is_file() and os.access(bin_path, os.X_OK):
         return bin_path
 
@@ -98,6 +122,113 @@ def ensure_vicerpf(mod_dir: Path, bin_path: Path, patch_path: Path, explicit: st
         tmp_dst.replace(bin_path)
     print(f"Cached Linux vicerpf at {bin_path}")
     return bin_path
+
+
+def ensure_wssign(mod_dir: Path, data_dir: Path, explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        if not p.is_file():
+            raise SystemExit(f"error: --wssign not found: {p}")
+        return p
+    env_p = os.environ.get("WSSIGN")
+    if env_p:
+        p = Path(env_p).expanduser().resolve()
+        if not p.is_file():
+            raise SystemExit(f"error: WSSIGN env path not found: {p}")
+        return p
+    bundled = mod_dir / "bin" / "wssign"
+    if bundled.is_file():
+        return ensure_executable_copy(bundled, data_dir / "bin" / "wssign-bundled")
+
+    wssign_src = mod_dir / "wssign"
+    bin_path = wssign_cache_path(data_dir, wssign_src)
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        return bin_path
+
+    if not (wssign_src / "Cargo.toml").is_file() or not shutil.which("cargo"):
+        return None
+
+    print("Building Linux wssign (studio room, store signage, bags)...")
+    bin_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="lo-wssign-") as tmp:
+        target_dir = Path(tmp) / "target"
+        res = subprocess.run(
+            ["cargo", "build", "--release", "--locked", "--target-dir", str(target_dir)],
+            cwd=str(wssign_src),
+        )
+        if res.returncode != 0:
+            print("warning: could not build wssign; continuing without optional studio room / signage / bag archives")
+            return None
+        built = target_dir / "release" / "wssign"
+        if not built.is_file():
+            return None
+        tmp_dst = bin_path.with_suffix(".tmp")
+        shutil.copy2(built, tmp_dst)
+        tmp_dst.chmod(0o755)
+        tmp_dst.replace(bin_path)
+    print(f"Cached Linux wssign at {bin_path}")
+    return bin_path
+
+
+def stage_setup_view(setup_dir: Path, work_dir: Path, wssign_bin: Path) -> Path:
+    """Create a lightweight staged copy of setup/tools inside work_dir with native Linux
+    `wssign` placed at `<tool>/wssign.exe` so upstream scripts run unmodified without writing
+    into `mod_dir`.
+    """
+    view = work_dir / "_setup_view"
+    tools_dst = view / "tools"
+    if view.exists():
+        shutil.rmtree(view)
+    tools_dst.mkdir(parents=True, exist_ok=True)
+
+    src_tools = setup_dir / "tools"
+    if src_tools.is_dir():
+        for entry in src_tools.iterdir():
+            dst = tools_dst / entry.name
+            if entry.is_dir() and entry.name in WSSIGN_TOOLS:
+                shutil.copytree(
+                    entry,
+                    dst,
+                    ignore=shutil.ignore_patterns("wssign.exe", "__pycache__", "*.pyc"),
+                )
+                ws_exe = dst / "wssign.exe"
+                if ws_exe.exists():
+                    ws_exe.unlink()
+                shutil.copy2(wssign_bin, ws_exe)
+                ws_exe.chmod(0o755)
+            else:
+                dst.symlink_to(entry)
+
+    for extra in ("recipe", "supported.json", "merge.py", "icons.py", "addons.py"):
+        src = setup_dir / extra
+        if src.exists():
+            (view / extra).symlink_to(src)
+    return view
+
+
+def apply_no_wssign_fallback(setup) -> None:
+    """Configure upstream setup.py to skip optional wssign-built archives cleanly."""
+    setup.STORE_SIGN = ""
+
+    def _start_ours_noop(c):
+        c.ours = None
+        c.no_sign = False
+
+    setup.start_ours = _start_ours_noop
+    setup.one_pass = lambda _c, _m: False
+    setup.bag_models = lambda c, _m: Path(c.B("bag_models.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
+    setup.npc_bags = lambda c, _m: Path(c.B("npc_bags.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
+    setup.models_whole = lambda _c, _m: None
+    setup.watch_models = lambda c, _m: Path(c.B("watch_models.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
+    setup.studio_room = lambda c, _m: Path(c.B("studio_room.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
 
 
 def load_upstream_setup(setup_py: Path):
@@ -148,7 +279,7 @@ def main() -> None:
     default_data = Path.home() / ".local/share/PengVIn/mods/.pengvin/data/leonida-outfitters"
 
     ap = argparse.ArgumentParser(
-        description="Build Leonida Outfitters v2.2.0 archives locally for PengVIn ABI 1.8 overlay."
+        description="Build Leonida Outfitters v2.4.0 archives locally for PengVIn ABI 1.8 overlay."
     )
     ap.add_argument(
         "--title-dir",
@@ -170,6 +301,11 @@ def main() -> None:
         "--vicerpf",
         default=None,
         help="Optional path to an already-built patched Linux vicerpf binary.",
+    )
+    ap.add_argument(
+        "--wssign",
+        default=None,
+        help="Optional path to an already-built Linux wssign binary.",
     )
     ap.add_argument(
         "--keep-work",
@@ -202,26 +338,26 @@ def main() -> None:
     bin_path = vicerpf_cache_path(data_dir, patch_path)
 
     vicerpf_bin = ensure_vicerpf(mod_dir, bin_path, patch_path, args.vicerpf)
-
-    # Run SirReborn's unmodified setup.py build with VICERPF pointing to the Linux binary.
-    setup = load_upstream_setup(setup_py)
-    setup.VICERPF = str(vicerpf_bin)
-
-    # Skip optional Windows-only wssign.exe work (store signs, backpacks, street bags)
-    # that setup.py builds and discards on Linux when wssign.exe is absent (~9s faster,
-    # byte-identical output archives).
-    setup.STORE_SIGN = ""
-    setup.start_ours = lambda c: setattr(c, "ours", None)
-    setup.bag_models = lambda c, _m: Path(c.B("bag_models.json")).write_text(
-        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
-    )
-    setup.npc_bags = lambda c, _m: Path(c.B("npc_bags.json")).write_text(
-        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
-    )
+    wssign_bin = ensure_wssign(mod_dir, data_dir, args.wssign)
 
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Run SirReborn's unmodified setup.py build with VICERPF pointing to the Linux binary.
+    setup = load_upstream_setup(setup_py)
+    setup.VICERPF = str(vicerpf_bin)
+    setup.LEAVE_OUT.update(LINUX_LEAVE_OUT)
+
+    if wssign_bin is not None:
+        setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin)
+        setup.HERE = str(setup_view)
+        setup.SIGN_TOOLS = str(setup_view / "tools" / "storesign")
+    else:
+        # Fallback when wssign is unavailable: skip optional store signage, bags, watches, and studio
+        # room (the plugin falls back to its own prop-built room cleanly).
+        apply_no_wssign_fallback(setup)
 
     setup.setup_subst(game=str(title_dir), mods=None, out=str(staging_dir), work=str(work_dir), src=None)
     staging_log = staging_dir / "setup.log"

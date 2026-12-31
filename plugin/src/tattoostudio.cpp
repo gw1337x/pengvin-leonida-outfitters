@@ -5,11 +5,14 @@
 #include <atomic>
 
 #include "config.h"
+#include "homewardrobe.h"
 #include "nativeshop.h"
 #include "pagecall.h"
 #include "salon.h"
+#include "salonpage.h"
 #include "scriptcode.h"
 #include "tattooclear.h"
+#include "tattoohide.h"
 #include "tattoopage.h"
 #include "tattooreplace.h"
 
@@ -19,8 +22,7 @@ using pagecall::f32;
 using pagecall::f64;
 using pagecall::typeHash;
 constexpr uint64_t kPage = 0xC19206478235119Cull, kScene = 0x88EACB4B30C9799Full, kShown = 0x3B9D58F382012AC7ull;
-constexpr uint32_t kTick = 0x05B0F7, kTickEnd = 0x05B29E;
-const scriptcode::Patch kTickCode{kTick, 16, {0x37, 0xAB, 0xC7, 0x03, 0x8B, 0xAD, 0xC6, 0x06, 0x85, 0xB0, 0x17, 0xAA, 0x5E, 0xE9, 0xFA, 0xA0}};
+using salonpage::kTick, salonpage::kTickEnd, salonpage::kTickCode;
 constexpr uint32_t kRegistry = 0x9E249A8, kMenu = 0x4CE02008  ;
 constexpr uint32_t kPartner = 32, kStudioFlags = 2;
 constexpr int kFrames = 96;
@@ -37,11 +39,16 @@ std::atomic<uint64_t> g_seenAt{0}, g_stepAt{0}, g_otherAt{0};
 std::atomic<uint32_t> g_root{0};
 std::atomic<int> g_verdict{0};
 std::atomic<bool> g_stands{false}, g_fail{false};
+std::atomic<uint32_t> g_focus{0};
+std::atomic<uint64_t> g_bodyA{0}, g_bodyB{0};
+std::atomic<bool> g_notMine{false};
+bool g_hides = false;
 pagecall::Found g_page;
 uint64_t g_thread = 0;
 int g_seenFrame = -9, g_stepFrame = -9;
 bool g_prepared = false, g_told = false;
 
+}
 bool menuUp() {
     const uint64_t base = reinterpret_cast<uint64_t>(getGameBase()), all = base ? f64(base + kRegistry) : 0;
     const uint32_t n = all ? f32(all + 0x38) : 0;
@@ -59,6 +66,7 @@ bool menuUp() {
     }
     return false;
 }
+namespace {
 
 struct Parts {
     uint64_t of[9] = {};
@@ -75,12 +83,14 @@ bool look(uint64_t th) {
     if (g_seenFrame == now && g_stepFrame == now) return false;
     pagecall::Frame f[kFrames];
     const int n = pagecall::frames(th, f, kFrames);
-    if (n < 0) return false;
+    salonpage::g_seen.looks++;
+    if (n < 0) return salonpage::g_seen.unread++, false;
     for (int i = 0; i < n; ++i) {
         if (f[i].offset < kTick || f[i].offset >= kTickEnd || f32(f[i].program + 0x10) != scriptcode::kShared) continue;
         const uint64_t type = typeHash(f[i].arg0);
         if (type != kPage) {
             if (type) g_otherAt = ws::now();
+            salonpage::note(f[i]);
             return false;
         }
         if (!scriptcode::isGame(f[i].program, kTickCode)) return g_fail = true, false;
@@ -134,7 +144,7 @@ void step(uint64_t th) {
     const bool up = int32_t(f32(c + 0x40)) == -2 && fsm && pagecall::f8(fsm + 0x28) == 3 && typeHash(page) == kShown && typeHash(scene) == kScene &&
                     !(f32(scene + 0x60) & 32  );
     std::string why;
-    const int v = up ? verdict(c, page, &why) : 0;
+    const int whose = verdict(c, page, &why), v = up ? whose : 0;
     if (v && v != g_verdict) {
         ws::log("tattoo studio: the game's tattoo page is up (place flags %u, store %08X / %08X): %s", f32(c + 0xFC), f32(page + 0x4C), f32(page + 0x50),
                 v > 0 ? "the player's own tattoos" : ("no button, " + why).c_str());
@@ -142,14 +152,25 @@ void step(uint64_t th) {
     }
     const bool stands = v > 0 && g_same;
     g_stands = stands;
+    if (stands) g_focus = f32(scene + 0x8C);
+    if (const uint64_t body = stands ? f64(scene + 0xD8) : 0) g_bodyA = f64(body + 0x50), g_bodyB = f64(body + 0x58);
+    if (whose < 0) g_notMine = true;
     if (!g_run) return;
-    tattooreplace::step(th, g_page);
+    if ((whose > 0 && g_same) || tattooreplace::takingAll()) tattooreplace::step(th, g_page);
     tattooclear::step(th, g_page, stands);
 }
 
+void leave(const char* why) {
+    if (!g_hides) return;
+    g_hides = false;
+    tattoohide::off();
+    if (!tattooreplace::takingAll()) tattooreplace::end(why);
+}
 void stop(const char* why, State next) {
     const bool ran = g_run.exchange(false);
     pagecall::disarm();
+    if (g_hides) tattoohide::off();
+    g_hides = false;
     if (ran) {
         tattooclear::end();
         tattooreplace::end(why);
@@ -161,7 +182,9 @@ void seek() {
     g_seenAt = g_stepAt = g_otherAt = 0;
     g_root = 0;
     g_verdict = 0;
-    g_stands = g_fail = g_run = g_same = false;
+    g_stands = g_fail = g_run = g_same = g_notMine = false;
+    g_focus = 0;
+    g_bodyA = g_bodyB = 0;
     g_page = {};
     g_thread = 0;
     g_seenFrame = g_stepFrame = -9;
@@ -171,12 +194,14 @@ void seek() {
 }
 }
 
+bool free() { return g_state == kIdle || g_state == kWait; }
+
 void tick() {
     if (pagecall::inStep()) return;
     if (g_state == kIdle || g_state == kWait) {
         if (!cfg::tattooReplace || ws::now() - g_polledAt < kPollMs) return;
         g_polledAt = ws::now();
-        const bool ours = nativeshop::busy() || salon::busy() || tattoopage::busy();
+        const bool ours = nativeshop::busy() || homewardrobe::busy() || salon::busy() || tattoopage::busy();
         if (ours) return void(g_state = kWait);
         if (!menuUp()) return void(g_state = kIdle);
         if (g_state == kIdle) seek();
@@ -213,14 +238,24 @@ void tick() {
     if (g_same && (me.a != g_who.a || me.b != g_who.b)) {
         g_same = false;
         ws::log("tattoo studio: another character now: the button is off");
+        leave("another character now");
     }
+    if (g_notMine.exchange(false)) leave("somebody else's tattoos now");
     if (g_otherAt > g_seenAt && now - g_seenAt > kOtherMs) return stop("another shop's page has the screen now", kWait);
     const bool stands = g_stands && g_same && g_stepAt && now - g_stepAt < 500;
-    tattooreplace::tick(0, stands);
+    if (stands && !g_hides) {
+        g_hides = true;
+        tattoohide::on();
+        tattooreplace::stale();
+    }
+    const uint32_t focus = stands ? g_focus.load() : 0;
+    tattooreplace::tick(focus, stands);
     tattooclear::tick(stands);
+    if (g_hides) tattoohide::tick(focus, stands, Ped{g_bodyA, g_bodyB});
 }
 void onUnload(bool processExit) {
     if (processExit) return;
+    g_hides = false;
     if (g_run.exchange(false)) tattooreplace::end("unload");
     g_state = kIdle;
 }

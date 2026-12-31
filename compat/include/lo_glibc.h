@@ -5,4 +5,5 @@
 __asm__(".symver remainderf,remainderf@GLIBC_2.2.5");
 __asm__(".symver atan2f,atan2f@GLIBC_2.2.5");
 __asm__(".symver asinf,asinf@GLIBC_2.2.5");
+__asm__(".symver acosf,acosf@GLIBC_2.2.5");
 #endif

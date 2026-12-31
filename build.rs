@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
-const PRIVATE_TABLES: [(&str, &str); 3] = [
+const PRIVATE_TABLES: [(&str, &str); 5] = [
     ("LEONIDA_TATTOOOVERLAP_INC", "tattoooverlap.inc"),
     ("LEONIDA_SALONSLOTS_INC", "salonslots.inc"),
     ("LEONIDA_WEARKINDS_INC", "wearkinds.inc"),
+    ("LEONIDA_EYEROWS_INC", "eyerows.inc"),
+    ("LEONIDA_SECTIONBYTES_INC", "sectionbytes.inc"),
 ];
 
 fn emit_rerun_tree(dir: &std::path::Path) {
@@ -78,24 +80,37 @@ fn main() {
         plugin_src.join("bodyhide.cpp"),
         plugin_src.join("boneguard.cpp"),
         plugin_src.join("choicebox.cpp"),
+        plugin_src.join("clotheswheel.cpp"),
         plugin_src.join("config.cpp"),
+        plugin_src.join("eyelooks.cpp"),
         plugin_src.join("feet.cpp"),
         plugin_src.join("handview.cpp"),
+        plugin_src.join("holster.cpp"),
+        plugin_src.join("homewardrobe.cpp"),
+        plugin_src.join("lashsource.cpp"),
         plugin_src.join("main.cpp"),
         plugin_src.join("mousezoom.cpp"),
         plugin_src.join("nativeshop.cpp"),
         plugin_src.join("nofill.cpp"),
         plugin_src.join("ownedindex.cpp"),
+        plugin_src.join("pagemarks.cpp"),
         plugin_src.join("pauseentry.cpp"),
         plugin_src.join("payoutfix.cpp"),
         plugin_src.join("phonehold.cpp"),
+        plugin_src.join("realsalon.cpp"),
         plugin_src.join("ringview.cpp"),
         plugin_src.join("room.cpp"),
         plugin_src.join("salon.cpp"),
+        plugin_src.join("salonpress.cpp"),
+        plugin_src.join("salonwords.cpp"),
+        plugin_src.join("savedoutfits.cpp"),
         plugin_src.join("scriptcode.cpp"),
         plugin_src.join("shotfix.cpp"),
         plugin_src.join("slotmove.cpp"),
+        plugin_src.join("staffdress.cpp"),
         plugin_src.join("store.cpp"),
+        plugin_src.join("storecars.cpp"),
+        plugin_src.join("storestaff.cpp"),
         plugin_src.join("studio.cpp"),
         plugin_src.join("takeoff.cpp"),
         plugin_src.join("takeoffall.cpp"),
@@ -106,10 +121,14 @@ fn main() {
         plugin_src.join("tattooreplace.cpp"),
         plugin_src.join("tattoostudio.cpp"),
         plugin_src.join("ui.cpp"),
+        plugin_src.join("updatecheck.cpp"),
         plugin_src.join("util.cpp"),
+        plugin_src.join("vaultbuy.cpp"),
         plugin_src.join("vest.cpp"),
         plugin_src.join("viewfix.cpp"),
+        plugin_src.join("wardrobeopen.cpp"),
         plugin_src.join("wearany.cpp"),
+        plugin_src.join("wheelkeep.cpp"),
         plugin_src.join("wornkits.cpp"),
     ];
 

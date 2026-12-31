@@ -10,6 +10,7 @@
 
 #include "lo_hook.h"
 #include "config.h"
+#include "savedoutfits.h"
 #include "tattoofree.h"
 #include "tattooreplace.h"
 
@@ -42,6 +43,13 @@ constexpr int kTexts = 2;
 Text* g_text = nullptr;
 uint32_t g_names[kTexts] = {};
 std::atomic<bool> g_textOn{false};
+
+constexpr uint32_t kTabVehicle = 0x155A962C  , kTabItems = 0xBDC31176  , kClothes = 0x4C03F177  ;
+std::atomic<bool> g_wheelWord{false}, g_wheelThree{false};
+
+constexpr struct { uint32_t label, instead[2]; } kPageWords[] = {{0xA3097A81  , {0x4131C710, 0x8188B95F}}, {0x5F01CF25  , {}}, {0x7D7B3861  , {}}, {0xACF61FA2  , {}}, {0x80123D93  , {}},
+                                                                    {0xE102A664  , {0x11B8A945}}, {0xFD7A7828  , {}}, {0x9278A4D0  , {}}};
+std::atomic<unsigned> g_tabAsked{0}, g_itemsAsked{0};
 int g_textNow = 0, g_textFor = -1;
 std::atomic<bool> g_open{false}, g_event{false};
 std::atomic<int> g_worn{0};
@@ -73,8 +81,12 @@ bool g_fresh = false;
 bool g_studio = false;
 uint64_t g_lookAt = 0;
 
+std::atomic<Listener> g_listener{nullptr};
+std::atomic<bool> g_rows{false};
 constexpr size_t kWhole = 8;
 uint64_t LO_MS_ABI onSend(void* all, uint32_t app, const uint32_t* m) {
+    if (const Listener to = g_listener; to && m) to(app, m);
+    if (app == kApp && g_rows && m && m[0] == kButton && savedoutfits::taken(m[2])) return 0;
     if (app == kApp && g_open && m && m[0] == kButton) {
         if (m[2] == kHold) return g_event = true, 0;
         g_otherButton = m[2];
@@ -82,7 +94,20 @@ uint64_t LO_MS_ABI onSend(void* all, uint32_t app, const uint32_t* m) {
     return perf::game(perf::kHookPageSend, g_send, all, app, m);
 }
 void* LO_MS_ABI onLookup(void* selector, uint32_t label, bool raw, void* more) {
+    if (void* row = savedoutfits::text(label)) return row;
+    const bool wheel = g_wheelWord.load(std::memory_order_acquire);
+    if (label == kTabItems) {
+        g_itemsAsked.fetch_add(1, std::memory_order_relaxed);
+        if (wheel && g_wheelThree.load(std::memory_order_acquire)) label = kClothes;
+    } else if (label == kTabVehicle && wheel) label = kTabItems, g_tabAsked.fetch_add(1, std::memory_order_relaxed);
     void* game = perf::game(perf::kHookLabel, g_lookup, selector, label, raw, more);
+    if (!game && wheel)
+        for (const auto& w : kPageWords)
+            if (w.label == label) {
+                for (const uint32_t other : {w.instead[0], w.instead[1], kClothes})
+                    if (other && !game) game = perf::game(perf::kHookLabel, g_lookup, selector, other, raw, more);
+                break;
+            }
     if (label && g_textOn.load(std::memory_order_acquire))
         for (int i = 0; i < kTexts; ++i)
             if (label == g_names[i]) return g_text + i;
@@ -107,8 +132,18 @@ void write(int tattoos) {
     g_textFor = tattoos;
     g_label = g_names[next];
 }
+bool lookupHook() {
+    uint8_t* base = reinterpret_cast<uint8_t*>(getGameBase());
+    if (!base) return false;
+    return !lohook::on(g_textHook, reinterpret_cast<uint64_t>(base) + kLookup, kLookupGame, sizeof kLookupGame, kWhole, &onLookup, &g_lookup);
+}
+bool sendOff() { return g_rows || lohook::off(g_hook); }
+void textOff() {
+    if (g_textHook.handle && !g_wheelWord && !g_rows) lohook::off(g_textHook);
+}
 bool ownText() {
     uint8_t* base = reinterpret_cast<uint8_t*>(getGameBase());
+    if (!base) return false;
     if (!g_text) g_text = static_cast<Text*>(calloc(kTexts, sizeof(Text)));
     if (!g_text) return false;
     for (int i = 0; i < kTexts; ++i) {
@@ -116,7 +151,7 @@ bool ownText() {
         g_text[i].words = g_text[i].room;
         g_names[i] = ws::joaat(i ? "ws_tattoo_remove_all_b" : "ws_tattoo_remove_all_a");
     }
-    if (lohook::on(g_textHook, reinterpret_cast<uint64_t>(base) + kLookup, kLookupGame, sizeof kLookupGame, kWhole, &onLookup, &g_lookup)) return false;
+    if (!lookupHook()) return false;
     write(1);
     g_textOn.store(true, std::memory_order_release);
     return true;
@@ -241,8 +276,8 @@ void watch(bool stands) {
 
 bool borrow(const char* text) {
     if (!g_off) return false;
-    if (const char* why = prepare()) return lohook::off(g_hook), ws::log("hold button: %s", why), false;
-    if (!ownText()) return lohook::off(g_hook), ws::log("hold button: its text could not be shown"), false;
+    if (const char* why = prepare()) return sendOff(), ws::log("hold button: %s", why), false;
+    if (!ownText()) return sendOff(), ws::log("hold button: its text could not be shown"), false;
     const int next = (g_textNow + 1) % kTexts;
     snprintf(g_text[next].room, sizeof g_text[next].room, "%s", text);
     g_textNow = next;
@@ -251,13 +286,47 @@ bool borrow(const char* text) {
     g_open = true;
     return true;
 }
+bool listen(Listener to) {
+    if (!to) {
+        if (g_listener.exchange(nullptr) && g_off && !g_open && !sendOff()) ws::log("salon press: the hook did not come off, it only passes calls on");
+        return false;
+    }
+    if (!g_off || g_open) return false;
+    if (const char* why = prepare()) return sendOff(), ws::log("salon press: %s", why), false;
+    g_listener = to;
+    return true;
+}
+bool wheelWord(bool on) {
+    if (on && !(g_wheelWord && g_textHook.enabled)) g_wheelWord = lookupHook();
+    else if (!on && g_wheelWord.exchange(false) && !g_textOn) textOff();
+    return g_wheelWord;
+}
+void wheelThree(bool three) { g_wheelThree.store(three, std::memory_order_release); }
+unsigned wheelWordAsked(bool items) { return items ? g_itemsAsked : g_tabAsked; }
+bool rows(bool on) {
+    if (on) {
+        if (!g_off) return false;
+        const char* why = prepare();
+        if (!why && !lookupHook()) why = "its words could not be shown";
+        if (why) {
+            g_rows = false;
+            if (!g_open && !g_listener) sendOff();
+            return ws::log("saved outfits: %s", why), false;
+        }
+        return g_rows = true;
+    }
+    if (!g_rows.exchange(false)) return false;
+    if (!g_textOn) textOff();
+    if (!g_open && !g_listener && !sendOff()) ws::log("saved outfits: the hook did not come off, it only passes calls on");
+    return false;
+}
 bool held() { return g_event.exchange(false); }
 uint32_t label() { return g_label; }
 void giveBack() {
     g_open = g_event = false;
     g_textOn = false;
-    lohook::off(g_textHook);
-    if (!lohook::off(g_hook)) ws::log("hold button: the hook did not come off, it only passes calls on");
+    textOff();
+    if (!sendOff()) ws::log("hold button: the hook did not come off, it only passes calls on");
 }
 void begin(bool studio) {
     g_off = true;
@@ -276,12 +345,12 @@ void begin(bool studio) {
     g_textFor = -1;
     if (g_each < 0) return ws::log("tattoo remove all: no button, the price of taking a tattoo off could not be read");
     if (const char* why = prepare()) {
-        lohook::off(g_hook);
+        sendOff();
         return ws::log("tattoo remove all: no button, %s", why);
     }
     const bool own = ownText();
     if (!own && g_each) {
-        lohook::off(g_hook);
+        sendOff();
         return ws::log("tattoo remove all: no button, its price could not be shown");
     }
     if (!own) g_label = kPlain;
@@ -415,10 +484,13 @@ void end() {
     g_pay = kNone;
     g_shownFor = -1;
     g_textOn = false;
-    lohook::off(g_textHook);
-    if (!lohook::off(g_hook)) ws::log("tattoo remove all: the hook did not come off, it only passes calls on");
+    textOff();
+    if (!sendOff()) ws::log("tattoo remove all: the hook did not come off, it only passes calls on");
 }
 void unload() {
+    g_listener = nullptr;
+    g_wheelWord = false;
+    g_rows = false;
     end();
     lohook::remove(g_textHook);
     lohook::remove(g_hook);

@@ -85,6 +85,10 @@ std::atomic<uint64_t> g_lead[2];
 std::atomic<uint64_t> g_marked{0};
 std::atomic<bool> g_inUse{false};
 std::atomic<uint32_t> g_bare[2];
+
+struct AtWheel { std::atomic<uint32_t> kit{0}; std::atomic<uint64_t> until{0}; };
+AtWheel g_wheel[2][4];
+constexpr uint64_t kWheelHolds = 30000;
 Lead g_look[2];
 
 struct Differs { std::atomic<uint64_t> what{0}; std::atomic<uint32_t> key{0}; };
@@ -130,6 +134,21 @@ void noteDiffers(int lead, uint32_t missing, uint32_t chosen, uint32_t before, u
     }
 }
 
+constexpr uint32_t kPageBuilds = 0x4C9570;
+bool pageAsks() {
+    volatile bool ok = false;
+    LO_TRY {
+        const uint64_t thread = nativeshop::scriptThread();
+        const uint64_t frame = thread ? *reinterpret_cast<const uint64_t*>(thread + 0x48) : 0;
+        if (frame < 0x10000) return false;
+        const uint64_t at = *reinterpret_cast<const uint64_t*>(frame), program = *reinterpret_cast<const uint64_t*>(frame + 8);
+        if (program < 0x10000 || *reinterpret_cast<const uint32_t*>(program + 0x10) != scriptcode::kShared) return false;
+        ok = at == *reinterpret_cast<const uint64_t*>(program + 0xE8) + kPageBuilds;
+    } LO_EXCEPT { ok = false; } LO_END_TRY;
+    return ok;
+}
+std::atomic<int> g_pageBegan{0};
+
 uint32_t LO_MS_ABI flagsFor(uint64_t ped, const void* item, uint32_t flags, uint64_t caller) {
     const uint64_t model = ped ? *reinterpret_cast<const uint64_t*>(ped + 0x20) : 0;
     const int lead = !model ? -1 : model == g_lead[0].load(std::memory_order_relaxed) ? 0 : model == g_lead[1].load(std::memory_order_relaxed) ? 1 : -1;
@@ -137,7 +156,13 @@ uint32_t LO_MS_ABI flagsFor(uint64_t ped, const void* item, uint32_t flags, uint
     if (lead >= 0) {
         const uint64_t now = GetTickCount64();
         if (flags & kMark) g_marked.store(now, std::memory_order_relaxed);
-        const bool inUse = g_inUse.load(std::memory_order_relaxed) || now - g_marked.load(std::memory_order_relaxed) < kAfter;
+        bool inUse = g_inUse.load(std::memory_order_relaxed) || now - g_marked.load(std::memory_order_relaxed) < kAfter;
+        if (!inUse && !item && pageAsks()) {
+            g_look[lead].opens();
+            g_marked.store(now, std::memory_order_relaxed);
+            g_pageBegan.fetch_add(1, std::memory_order_relaxed);
+            inUse = true;
+        }
         const bool marked = (flags & kMark) != 0, piece = inUse && isPiece(item);
         const uint32_t key = item ? *static_cast<const uint32_t*>(item) : 0, bare = g_bare[lead].load(std::memory_order_relaxed);
         const uint32_t missing = g_look[lead].now.load(std::memory_order_relaxed), chosen = g_look[lead].choice.load(std::memory_order_relaxed);
@@ -194,6 +219,14 @@ void sayRoutes() {
     }
 }
 
+void sayPage() {
+    static int told = 0;
+    const int n = g_pageBegan.load();
+    if (n == told) return;
+    if (told < 10) ws::log("no filler: a clothing page is up, no piece looked at yet: nothing is added to what it shows");
+    told = n;
+}
+
 std::string places(uint32_t bits) {
     const std::string s = std::string(bits & kNoBottom ? " pants" : "") + (bits & kNoTop ? " top" : "") + (bits & kAddShoes ? " shoes" : "");
     return s.empty() ? " nothing" : s;
@@ -219,7 +252,7 @@ bool ready() {
     if (!base) return false;
     checked = true;
     auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + reinterpret_cast<IMAGE_DOS_HEADER*>(base)->e_lfanew);
-    if (getGameVersion() != ws::kGameBuild || nt->OptionalHeader.SizeOfImage != kImageSize)
+    if (getGameVersion() != ws::kGameBuild || nt->OptionalHeader.SizeOfImage < kImageSize)
         ws::log("no filler: NOT on: not game build 1.0.2.1");
     else g_base = base;
     return g_base != 0;
@@ -350,6 +383,18 @@ bool look(const Ped& p, int lead, bool begins, uint32_t& missing) {
     return true;
 }
 
+bool wheelWaits(int lead) {
+    const Lead& l = g_look[lead];
+    bool waits = false;
+    for (AtWheel& w : g_wheel[lead]) {
+        uint32_t kit = w.kit.load();
+        if (!kit) continue;
+        if (ws::now() < w.until.load() && std::find(l.ids, l.ids + l.n, kit) != l.ids + l.n) waits = true;
+        else w.kit.compare_exchange_strong(kit, 0);
+    }
+    return waits;
+}
+
 bool follow() {
     static bool seeded[2] = {};
     static uint64_t last = 0, nextLook = 0;
@@ -378,7 +423,7 @@ bool follow() {
     if (name == "Other" || !look(p, lead, !was, missing)) return false;
     if (was) setBare(lead, g_look[lead].choice.load(), "wardrobe left");
     else if (!seeded[lead] && INTERIOR::GET_INTERIOR_FROM_ENTITY(p) != 0) setBare(lead, missing, "first look, indoors");
-    else setBare(lead, g_bare[lead].load() & missing, "dressed again");
+    else if (!wheelWaits(lead)) setBare(lead, g_bare[lead].load() & missing, "dressed again");
     seeded[lead] = true;
     if (was) g_shown[0] = g_shown[1] = -1;
     g_inUse.store(false, std::memory_order_relaxed);
@@ -401,6 +446,7 @@ void tick() {
     if (ws::exists(p)) learnLead(p);
     if (canTell) followWhole(p);
     sayRoutes();
+    sayPage();
     sayDiffers();
     uint32_t shoes = 0, missing = 0;
     static uint32_t told = 1;
@@ -416,6 +462,18 @@ void tick() {
 
 void tookOff() {
     for (Lead& l : g_look) l.takenAt.store(ws::now(), std::memory_order_relaxed);
+}
+
+void offAtWheel(int lead, unsigned kit, unsigned covers) {
+    if (!cfg::noFiller || !g_base) return;
+    AtWheel* to = g_wheel[lead];
+    for (AtWheel& w : g_wheel[lead]) if (w.kit.load() == kit) { to = &w; break; } else if (!w.kit.load() && to->kit.load()) to = &w;
+    to->until = ws::now() + kWheelHolds;
+    to->kit = kit;
+    g_bare[lead].fetch_or((covers | g_look[lead].now.load()) & kAll);
+}
+void onAtWheel(int lead, unsigned kit) {
+    for (AtWheel& w : g_wheel[lead]) if (w.kit.load() == kit) w.kit = 0;
 }
 
 void onUnload(bool processExit) {
