@@ -88,7 +88,7 @@ No title files are distributed. When installed via PengVIn's Mod Browser
    setting in **Settings → PengVIn → Mods**), a progress window appears while
    the mod automatically builds your local clothing pack, Decor District store,
    and vehicles offline using its bundled Linux `bin/vicerpf`, `bin/wssign`,
-   and portable `bin/py/` runtime (~2–4 min, never modifies your title folder on
+   and portable `bin/py/` runtime (~3–7 min, never modifies your title folder on
    disk), and then launches straight into the title with Leonida Outfitters
    already active (no restart required).
 3. If you click **Continue in Background**, the title launches immediately and

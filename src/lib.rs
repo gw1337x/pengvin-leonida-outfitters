@@ -340,7 +340,7 @@ impl NativeMod for LeonidaOutfitters {
                         host.log(
                             LogLevel::Info,
                             &format!(
-                                "Leonida Outfitters: preparing {wanted_edition} pack into {}/built (~2-4 min, once)",
+                                "Leonida Outfitters: preparing {wanted_edition} pack into {}/built (~3-7 min, once)",
                                 data_dir.display()
                             ),
                         );

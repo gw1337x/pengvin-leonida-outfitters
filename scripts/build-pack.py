@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 VICERPF_REPO = "https://github.com/0x000NULL/vicerpf.git"
@@ -170,11 +172,15 @@ def ensure_wssign(mod_dir: Path, data_dir: Path, explicit: str | None) -> Path |
 def python_has_store_deps(py_exe: Path) -> bool:
     if not py_exe.is_file() or not os.access(py_exe, os.X_OK):
         return False
-    res = subprocess.run(
-        [str(py_exe), "-I", "-B", "-c", "import PIL, numpy"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-    )
+    try:
+        res = subprocess.run(
+            [str(py_exe), "-I", "-B", "-c", "import PIL, numpy"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
     return res.returncode == 0
 
 
@@ -422,11 +428,12 @@ def stage_setup_view(
     return view
 
 
-def apply_linux_store_hooks(setup, store_python: Path, active_jobs: list) -> None:
+def apply_linux_store_hooks(setup, store_python: Path, active_groups: list) -> None:
     """Adapt upstream `start_store` / `store_stop` for Linux:
     - Uses `store_python` (bundled portable Python or system Python with PIL + numpy).
     - Removes the Windows-only 120-char MAX_PATH restriction on the work folder.
-    - Runs `store_build.py` in its own POSIX session so cancellation kills all child steps.
+    - Runs `store_build.py` in its own POSIX session so cancellation kills all descendant steps,
+      even if the session leader already exited or a descendant ignores SIGTERM.
     """
 
     def _start_store(c):
@@ -446,7 +453,7 @@ def apply_linux_store_hooks(setup, store_python: Path, active_jobs: list) -> Non
             )
         try:
             with open(os.path.join(w, "store.log"), "w", encoding="utf-8") as f:
-                c.store_job = subprocess.Popen(
+                proc = subprocess.Popen(
                     [
                         str(store_python),
                         "-I",
@@ -463,10 +470,15 @@ def apply_linux_store_hooks(setup, store_python: Path, active_jobs: list) -> Non
                     stdin=subprocess.DEVNULL,
                     stdout=f,
                     stderr=f,
-                    env={**os.environ, **({"STORE_GENTLE": "1"} if setup.GENTLE else {})},
+                    env={
+                        **os.environ,
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        **({"STORE_GENTLE": "1"} if setup.GENTLE else {}),
+                    },
                     start_new_session=True,
                 )
-            active_jobs.append(c.store_job)
+            active_groups.append((proc.pid, proc))
+            c.store_job = proc
             if setup.GENTLE:
                 c.store_job.wait(3600)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -476,28 +488,57 @@ def apply_linux_store_hooks(setup, store_python: Path, active_jobs: list) -> Non
     def _store_stop(c):
         p = getattr(c, "store_job", None)
         c.store_job = None
-        if p is None or p.poll() is not None:
+        if p is None:
             return
-        terminate_process_group(p)
+        terminate_process_group(p.pid, p)
 
     setup.start_store = _start_store
     setup.store_stop = _store_stop
 
 
-def terminate_process_group(p: subprocess.Popen) -> None:
-    if p.poll() is not None:
+def _pgid_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError as exc:
+        return exc.errno != errno.ESRCH
+
+
+def terminate_process_group(pgid: int, leader: subprocess.Popen | None = None, grace_sec: float = 5.0) -> None:
+    """Terminate an entire POSIX process group, including descendants surviving leader exit or SIGTERM."""
+    if pgid <= 1:
         return
     try:
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(timeout=10)
-    except (OSError, subprocess.TimeoutExpired):
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        pass
+
+    deadline = time.monotonic() + grace_sec
+    while time.monotonic() < deadline:
+        if leader is not None and leader.poll() is None:
+            try:
+                leader.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
+        if not _pgid_alive(pgid):
+            break
+        time.sleep(0.1)
+
+    if _pgid_alive(pgid):
         try:
-            os.killpg(p.pid, signal.SIGKILL)
+            os.killpg(pgid, signal.SIGKILL)
         except OSError:
             pass
+    if leader is not None and leader.poll() is None:
         try:
-            p.kill()
-            p.wait(timeout=10)
+            leader.kill()
+            leader.wait(timeout=5)
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -649,9 +690,11 @@ def main() -> None:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     # Run SirReborn's unmodified setup.py build with VICERPF pointing to the Linux binary.
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    sys.dont_write_bytecode = True
     setup = load_upstream_setup(setup_py)
     setup.VICERPF = str(vicerpf_bin)
-    active_jobs: list[subprocess.Popen] = []
+    active_groups: list[tuple[int, subprocess.Popen]] = []
 
     if wssign_bin is not None:
         setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin, store_python)
@@ -661,7 +704,7 @@ def main() -> None:
         setup.CARS_DIR = str(setup_view / "tools" / "leonidacars")
         has_store_assets = (setup_py.parent / "tools" / "leonidastore" / "store_build.py").is_file()
         if has_store_assets and store_python is not None:
-            apply_linux_store_hooks(setup, store_python, active_jobs)
+            apply_linux_store_hooks(setup, store_python, active_groups)
         else:
             if has_store_assets and store_python is None:
                 print(
@@ -690,12 +733,12 @@ def main() -> None:
     setup.merge.ASK_YES = ask_yes
 
     def cleanup_jobs() -> None:
-        for job in active_jobs:
-            terminate_process_group(job)
-        active_jobs.clear()
+        for pgid, proc in list(active_groups):
+            terminate_process_group(pgid, proc)
+        active_groups.clear()
 
     def on_sigterm(_signum, _frame):
-        cleanup_jobs()
+        # Defer blocking process-group cleanup to the try/except/finally block.
         raise SystemExit("STOPPED: interrupted by SIGTERM")
 
     signal.signal(signal.SIGTERM, on_sigterm)

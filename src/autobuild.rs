@@ -554,13 +554,18 @@ impl AutoBuilder {
         let deadline = Instant::now() + timeout;
         let (lock, cv) = &*self.shared;
         let mut last_step = 0u32;
+        let mut last_title = String::new();
 
         let outcome = loop {
             let (done, succeeded, step, title, logs) = {
                 let Ok(mut st) = lock.lock() else {
                     break WaitOutcome::Failed;
                 };
-                if !st.done && st.current_step == last_step && st.logs.is_empty() {
+                if !st.done
+                    && st.current_step == last_step
+                    && st.current_title == last_title
+                    && st.logs.is_empty()
+                {
                     let rem = deadline.saturating_duration_since(Instant::now());
                     if rem.is_zero() {
                         break WaitOutcome::ContinueInBackground;
@@ -599,9 +604,14 @@ impl AutoBuilder {
                 };
             }
 
+            let progress_changed = step != last_step || title != last_title;
+            if progress_changed {
+                last_step = step;
+                last_title = title.clone();
+            }
+
             if let Some(ref dlg) = dialog {
-                if step != last_step {
-                    last_step = step;
+                if progress_changed {
                     let pct = ((step.min(16) * 95) / 16).max(1);
                     let label = format!("Preparing Leonida Outfitters ({step}/16): {title}");
                     if !dlg.send_progress(pct, Some(&label)) {

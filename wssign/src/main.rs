@@ -43,6 +43,28 @@ impl Write for Head {
     }
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
+/// Writes output into a sibling temporary path so an output equal to (or aliasing) the input archive
+/// can never truncate the source before reading it, then atomically renames after verification.
+struct TempOut(PathBuf);
+impl TempOut {
+    fn new(dst: &Path) -> Self {
+        let name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("out.rpf");
+        let tmp = dst.with_file_name(format!(".{name}.wssign-tmp-{}", std::process::id()));
+        Self(tmp)
+    }
+    fn path(&self) -> &Path { &self.0 }
+    fn commit(self, dst: &Path) -> Result<()> {
+        std::fs::rename(&self.0, dst)?;
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+impl Drop for TempOut {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn main() -> Result<()> {
     let v: Vec<String> = std::env::args().skip(1).collect();
     let s = |i: usize| -> Result<&str> { v.get(i).map(|x| x.as_str()).context("argument missing") };
@@ -157,14 +179,17 @@ fn main() -> Result<()> {
                 rename: vec![],
                 like: vec![],
             };
-            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(s(3)?)?)?;
-            let c = read_back(&exe, Path::new(s(3)?))?;
+            let dst = Path::new(s(3)?);
+            let tmp = TempOut::new(dst);
+            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(tmp.path())?)?;
+            let c = read_back(&exe, tmp.path())?;
             ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
             for (name, ty, bytes) in &want {
                 let e = c.entries.iter().find(|e| e.name == *name && e.ty == *ty).context("read back: entry missing")?;
                 ensure!(c.read(&exe, e)? == *bytes, "read back: {name:016x} differs");
                 println!("{name:016x} {} bytes, reads back the same", bytes.len());
             }
+            tmp.commit(dst)?;
         }
         "veh" => {
             let a = open(&exe, s(1)?, s(2)?)?;
@@ -188,8 +213,10 @@ fn main() -> Result<()> {
                 rename: vec![],
                 like,
             };
-            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(s(3)?)?)?;
-            let c = read_back(&exe, Path::new(s(3)?))?;
+            let dst = Path::new(s(3)?);
+            let tmp = TempOut::new(dst);
+            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(tmp.path())?)?;
+            let c = read_back(&exe, tmp.path())?;
             ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
             for (name, ty, bytes, virt) in &want {
                 let e = c.entries.iter().find(|e| e.name == *name && e.ty == *ty).context("read back: entry missing")?;
@@ -197,6 +224,7 @@ fn main() -> Result<()> {
                 ensure!(c.read(&exe, e)? == *bytes, "read back: {name:016x} differs");
                 println!("{name:016x} joaat {:08x} {} bytes, read back the same", e.hash32.unwrap_or(0), bytes.len());
             }
+            tmp.commit(dst)?;
         }
         "lists" => {
             let a = Archive::open(&exe, Path::new(s(1)?))?;
@@ -208,21 +236,42 @@ fn main() -> Result<()> {
                 let parts: Vec<&str> = line.split_whitespace().collect();
                 ensure!(parts.len() == 3, "expected '<name64> <pics> <dens>', got {line}");
                 let h = u64::from_str_radix(parts[0], 16)?;
-                let pics: Vec<u64> = if parts[1].is_empty() {
+                let pics: Vec<u64> = if parts[1] == "-" {
                     vec![]
                 } else {
                     parts[1].split(',').filter(|s| !s.is_empty()).map(|s| u64::from_str_radix(s, 16)).collect::<std::result::Result<_, _>>()?
                 };
-                let dens_v: Vec<f32> = parts[2].split(',').filter(|s| !s.is_empty()).map(|s| s.parse::<f32>()).collect::<std::result::Result<_, _>>()?;
+                let dens_v: Vec<f32> = if parts[2] == "-" {
+                    vec![]
+                } else {
+                    parts[2].split(',').filter(|s| !s.is_empty()).map(|s| s.parse::<f32>()).collect::<std::result::Result<_, _>>()?
+                };
                 updates.insert(h, (pics, dens_v));
             }
-            rewrite_pic_lists(&exe, &a, &updates, &mut std::io::BufWriter::new(std::fs::File::create(s(3)?)?))?;
-            let b = read_back(&exe, Path::new(s(3)?))?;
+            let dst = Path::new(s(3)?);
+            let tmp = TempOut::new(dst);
+            {
+                let mut f = std::io::BufWriter::new(std::fs::File::create(tmp.path())?);
+                rewrite_pic_lists(&exe, &a, &updates, &mut f)?;
+                f.flush()?;
+            }
+            let b = read_back(&exe, tmp.path())?;
             ensure!(b.entries.len() == a.entries.len(), "read back: {} entries", b.entries.len());
             for (ea, eb) in a.entries.iter().zip(&b.entries) {
                 ensure!((ea.name, ea.ty, ea.hash32, ea.stored) == (eb.name, eb.ty, eb.hash32, eb.stored), "entry {:016x} changed", ea.name);
                 ensure!(a.read_raw(ea)? == b.read_raw(eb)?, "entry {:016x} changed", ea.name);
             }
+            let got = read_pic_lists(&exe, &b)?;
+            for (&h, (want_pics, want_dens)) in &updates {
+                let (got_pics, got_dens) = got.get(&h).with_context(|| format!("read back: {h:016x} missing"))?;
+                ensure!(got_pics.as_deref() == Some(want_pics.as_slice()), "read back: {h:016x} pictures differ");
+                let gd = got_dens.as_deref().with_context(|| format!("read back: {h:016x} density missing"))?;
+                ensure!(
+                    gd.len() == want_dens.len() && gd.iter().zip(want_dens).all(|(x, y)| x.to_bits() == y.to_bits()),
+                    "read back: {h:016x} density differs"
+                );
+            }
+            tmp.commit(dst)?;
             println!("{} of {} rows with their own list, all entries byte for byte the same", updates.len(), b.entries.len());
         }
         "find" => {

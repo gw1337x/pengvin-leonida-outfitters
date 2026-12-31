@@ -378,8 +378,14 @@ pub fn rewrite_pic_lists(
     updates: &HashMap<u64, (Vec<u64>, Vec<f32>)>,
     out: &mut dyn Write,
 ) -> Result<()> {
-    for &h in updates.keys() {
+    if !updates.is_empty() {
+        ensure!(a.columns.iter().any(|c| c.0 == COL_PICS), "{}: missing picture list column", a.label);
+        ensure!(a.columns.iter().any(|c| c.0 == COL_DENS), "{}: missing density list column", a.label);
+    }
+    for (&h, (pics, dens)) in updates {
         ensure!(a.entries.iter().any(|e| e.name == h), "{h:016x} is not in the archive");
+        ensure!(pics.len() <= 0x1FFF_FFFF, "{h:016x}: too many pictures ({})", pics.len());
+        ensure!(dens.len() <= 0x1FFF_FFFF, "{h:016x}: too many density values ({})", dens.len());
     }
     let (toc, mut raws) = a.raw_toc(exe)?;
     let mut runs = array_runs(&a.header, &toc)
@@ -388,17 +394,20 @@ pub fn rewrite_pic_lists(
     // Extract existing chunk 4 (u64 texture name pool).
     let n0 = a.header.chunk_dir_len() as usize;
     let b0 = 0x40 + align(n0 * 8, 16);
+    let b_len = a.header.chunk_data_len() as usize;
+    ensure!(b0.checked_add(b_len).is_some_and(|e| e <= toc.len()), "{}: chunk directory out of range", a.label);
     let dir: Vec<(u16, usize)> = (0..n0)
         .map(|i| (rd16(&toc, 0x40 + i * 8), rd32(&toc, 0x40 + i * 8 + 4) as usize))
         .collect();
     let mut old_names: Vec<u64> = Vec::new();
-    if let Some(&(id, off)) = dir.iter().find(|d| d.0 == 4) {
-        let _ = id;
-        let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(a.header.chunk_data_len() as usize);
+    if let Some(&(_, off)) = dir.iter().find(|d| d.0 == 4) {
+        let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(b_len);
+        ensure!(off <= end && end <= b_len, "{}: chunk 4 out of range", a.label);
         let c4 = &toc[b0 + off..b0 + end];
         if c4.len() >= 8 {
             let cnt = rd32(c4, 0) as usize;
-            ensure!(8 + cnt * 8 <= c4.len(), "{}: chunk 4 truncated", a.label);
+            let need = cnt.checked_mul(8).and_then(|n| 8usize.checked_add(n)).context("chunk 4 size overflow")?;
+            ensure!(need <= c4.len(), "{}: chunk 4 truncated", a.label);
             old_names = (0..cnt).map(|i| rd64(c4, 8 + i * 8)).collect();
         }
     }
@@ -419,7 +428,9 @@ pub fn rewrite_pic_lists(
                 let meta = rd32(v, 4);
                 let cnt = (meta & 0x1FFF_FFFF) as usize;
                 let wd = (meta >> 29) as usize;
-                ensure!(matches!(wd, 1 | 2 | 4) && abs + cnt * wd <= toc.len(), "{}: invalid COL_PICS array", a.label);
+                let ok_range = matches!(wd, 1 | 2 | 4)
+                    && cnt.checked_mul(wd).and_then(|n| abs.checked_add(n)).is_some_and(|end| end <= toc.len());
+                ensure!(ok_range, "{}: invalid COL_PICS array", a.label);
                 let mut out_p = Vec::with_capacity(cnt);
                 for k in 0..cnt {
                     let idx = match wd {
@@ -438,7 +449,8 @@ pub fn rewrite_pic_lists(
             let dens = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_DENS) {
                 let abs = rd32(v, 0) as usize;
                 let cnt = (rd32(v, 4) & 0x1FFF_FFFF) as usize;
-                ensure!(abs + cnt * 4 <= toc.len(), "{}: invalid COL_DENS array", a.label);
+                let ok_range = cnt.checked_mul(4).and_then(|n| abs.checked_add(n)).is_some_and(|end| end <= toc.len());
+                ensure!(ok_range, "{}: invalid COL_DENS array", a.label);
                 Some((0..cnt).map(|k| f32::from_le_bytes(toc[abs + k * 4..abs + k * 4 + 4].try_into().unwrap())).collect())
             } else {
                 None
@@ -533,6 +545,67 @@ pub fn rewrite_pic_lists(
     Ok(())
 }
 
+/// Decodes every entry's `COL_PICS` and `COL_DENS` from `a`'s TOC (used for readback verification).
+pub fn read_pic_lists(exe: &Exe, a: &Archive) -> Result<HashMap<u64, (Option<Vec<u64>>, Option<Vec<f32>>)>> {
+    let (toc, raws) = a.raw_toc(exe)?;
+    let n0 = a.header.chunk_dir_len() as usize;
+    let b0 = 0x40 + align(n0 * 8, 16);
+    let b_len = a.header.chunk_data_len() as usize;
+    ensure!(b0.checked_add(b_len).is_some_and(|e| e <= toc.len()), "{}: chunk directory out of range", a.label);
+    let dir: Vec<(u16, usize)> = (0..n0)
+        .map(|i| (rd16(&toc, 0x40 + i * 8), rd32(&toc, 0x40 + i * 8 + 4) as usize))
+        .collect();
+    let mut names: Vec<u64> = Vec::new();
+    let mut c4_wd: Option<usize> = None;
+    if let Some(&(_, off)) = dir.iter().find(|d| d.0 == 4) {
+        let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(b_len);
+        ensure!(off <= end && end <= b_len, "{}: chunk 4 out of range", a.label);
+        let c4 = &toc[b0 + off..b0 + end];
+        if c4.len() >= 8 {
+            let cnt = rd32(c4, 0) as usize;
+            c4_wd = Some(c4[4] as usize);
+            let need = cnt.checked_mul(8).and_then(|n| 8usize.checked_add(n)).context("chunk 4 size overflow")?;
+            ensure!(need <= c4.len(), "{}: chunk 4 truncated", a.label);
+            names = (0..cnt).map(|i| rd64(c4, 8 + i * 8)).collect();
+        }
+    }
+    let mut out = HashMap::with_capacity(a.entries.len());
+    for (e, raw) in a.entries.iter().zip(&raws) {
+        let pics = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_PICS) {
+            let abs = rd32(v, 0) as usize;
+            let meta = rd32(v, 4);
+            let cnt = (meta & 0x1FFF_FFFF) as usize;
+            let wd = (meta >> 29) as usize;
+            ensure!(matches!(wd, 1 | 2 | 4) && c4_wd.is_none_or(|cw| cw == wd), "{}: COL_PICS width mismatch", a.label);
+            let ok_range = cnt.checked_mul(wd).and_then(|n| abs.checked_add(n)).is_some_and(|end| end <= toc.len());
+            ensure!(ok_range, "{}: invalid COL_PICS array", a.label);
+            let mut p = Vec::with_capacity(cnt);
+            for k in 0..cnt {
+                let idx = match wd {
+                    1 => toc[abs + k] as usize,
+                    2 => rd16(&toc, abs + k * 2) as usize,
+                    _ => rd32(&toc, abs + k * 4) as usize,
+                };
+                p.push(*names.get(idx).context("COL_PICS index past chunk 4")?);
+            }
+            Some(p)
+        } else {
+            None
+        };
+        let dens = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_DENS) {
+            let abs = rd32(v, 0) as usize;
+            let cnt = (rd32(v, 4) & 0x1FFF_FFFF) as usize;
+            let ok_range = cnt.checked_mul(4).and_then(|n| abs.checked_add(n)).is_some_and(|end| end <= toc.len());
+            ensure!(ok_range, "{}: invalid COL_DENS array", a.label);
+            Some((0..cnt).map(|k| f32::from_le_bytes(toc[abs + k * 4..abs + k * 4 + 4].try_into().unwrap())).collect())
+        } else {
+            None
+        };
+        out.insert(e.name, (pics, dens));
+    }
+    Ok(out)
+}
+
 /// `rebuild`, with entries removed and renamed (Wardrobe Studio patch).
 pub fn rebuild_edit(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits, out: &mut dyn Write) -> Result<()> {
     let (toc_bytes, items, offsets) = plan(exe, a, changes, edits)?;
@@ -585,7 +658,9 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
             // Store sign: contents whose virtual block is as long as before may bring a physical block of another length
             // (a model with other points); its flag bits stay
             if c.virt == Some((w0 & 0x7FFF_FFF0) as u64) && size != old {
-                phys = size - (w0 & 0x7FFF_FFF0) as u64;
+                let base_virt = (w0 & 0x7FFF_FFF0) as u64;
+                ensure!(size > base_virt, "resource shorter than its virtual block ({size} <= {base_virt})");
+                phys = size - base_virt;
                 ensure!(phys > 0 && phys % 16 == 0 && phys <= 0xFFFF_FFF0, "a physical block of {phys} bytes");
                 r.1[4..8].copy_from_slice(&((w1 & 0xF) | phys as u32).to_le_bytes());
             }
@@ -1128,7 +1203,7 @@ mod tests {
         }
         let runs: Vec<_> = runs.iter().map(|r| (r.0, base + r.1, base + r.2)).collect();
         let h = Header { raw: toc[..0x40].try_into().unwrap() };
-        let (mut f, offs) = lay_out(&toc, &h, &items, &runs).unwrap();
+        let (mut f, offs) = lay_out(&toc, &h, &items, &runs, None, &[]).unwrap();
         for (it, &o) in items.iter().zip(&offs) {
             let Err(b) = &it.src else { panic!("new contents") };
             f.resize(f.len().max(o as usize + b.len()), 0);
@@ -1341,7 +1416,7 @@ mod tests {
         // the chunk table format an added entry of type `ty` gets (None: no table)
         let added = |a: &Archive, ty: u8, raw: bool| -> Result<Option<u8>> {
             let c = Change { virt: None, name: 0x100 + ty as u64, hash32: None, ty: Some(ty), bytes: vec![b'x'; 100], raw };
-            let (_, items, _) = plan(&exe, a, vec![c])?;
+            let (_, items, _) = plan(&exe, a, vec![c], &Edits::default())?;
             Ok(items.last().unwrap().raw.iter().find(|r| r.0 == COL_CHUNKS).map(|t| t.1[7]))
         };
         let err = format!("{:#}", added(&a, 5, false).err().unwrap());
@@ -1404,7 +1479,7 @@ mod tests {
         let sizes = [0x800usize, 0x900, 0x100, 0x600, 0x2000, 0x10];
         let mut items: Vec<Item> = sizes.iter().enumerate().map(|(i, &n)| item(i as u64, None, vec![loc(COL_LOC, 0xFF, 0, 0, false)], &vec![1; n], Form::Plain)).collect();
         items[5].align = 0x8000; // an entry's own alignment is kept
-        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[]).unwrap();
+        let (_, offs) = lay_out(&toc, &Header { raw: toc[..0x40].try_into().unwrap() }, &items, &[], None, &[]).unwrap();
         for (&o, &n) in offs.iter().zip(&sizes) {
             assert!(o % 0x1000 == 0 || o % 0x1000 + n as u64 <= 0x1000, "0x{n:X} bytes at 0x{o:X}");
         }
@@ -1514,10 +1589,10 @@ mod tests {
                         let before = arrays(&toc);
                         n[2] += 1;
                         n[3] += before.len();
-                        assert_eq!(arrays(&plan(exe, a, vec![]).unwrap().0), before, "{}: no change", a.label);
+                        assert_eq!(arrays(&plan(exe, a, vec![], &Edits::default()).unwrap().0), before, "{}: no change", a.label);
                         if let Some(e) = a.entries.iter().find(|e| !e.chunks.is_empty() && e.stored <= 1 << 20) {
                             let c = Change { virt: None, name: e.name, hash32: e.hash32, ty: e.ty, bytes: a.read(exe, e).unwrap(), raw: false };
-                            assert_eq!(arrays(&plan(exe, a, vec![c]).unwrap().0), before, "{}: {:016x} replaced", a.label, e.name);
+                            assert_eq!(arrays(&plan(exe, a, vec![c], &Edits::default()).unwrap().0), before, "{}: {:016x} replaced", a.label, e.name);
                             n[4] += 1;
                         }
                     }
