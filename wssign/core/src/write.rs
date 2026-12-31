@@ -325,18 +325,28 @@ fn plan(exe: &Exe, a: &Archive, changes: Vec<Change>, edits: &Edits) -> Result<(
     if was_sorted {
         items.sort_by_key(|it| key(h32(&it.raw), n64(&it.raw)));
     }
-    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs)?;
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, None, &[])?;
     Ok((toc_bytes, items, offsets))
 }
 
+pub const COL_PICS: u64 = 0x97C2_7D97_4803_FFEC;
+pub const COL_DENS: u64 = 0xD07A_10F0_4686_160D;
+
 /// Header and TOC for `items`, and where each goes: right after the TOC, each at its alignment.
-fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)]) -> Result<(Vec<u8>, Vec<u64>)> {
+fn lay_out(
+    toc: &[u8],
+    h: &Header,
+    items: &[Item],
+    runs: &[(u64, usize, usize)],
+    chunk4_override: Option<&[u8]>,
+    inline_arrays: &[u64],
+) -> Result<(Vec<u8>, Vec<u64>)> {
     let (ncol, ntr) = (h.columns() as usize, h.trailer_columns() as usize);
     let desc0 = align(0x40 + align(h.chunk_dir_len() as usize * 8, 16) + h.chunk_data_len() as usize, 16);
     // column descriptors as they are: hash, rows, offset, stride, flag u16, u32
     let cols: Vec<(u64, u16, u16, u32)> = (0..ncol).map(|j| { let o = desc0 + j * 24; (rd64(toc, o), rd16(toc, o + 16), rd16(toc, o + 18), rd32(toc, o + 20)) }).collect();
     // the TOC's size does not depend on the offsets: lay it out once with zeros, then for real
-    let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs)?;
+    let probe = serialize(toc, h, &cols, ncol - ntr, items, &vec![0; items.len()], runs, chunk4_override, inline_arrays)?;
     let mut at = align(probe.len(), 16) as u64;
     let mut offsets = vec![0u64; items.len()];
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -352,12 +362,175 @@ fn lay_out(toc: &[u8], h: &Header, items: &[Item], runs: &[(u64, usize, usize)])
         offsets[i] = at;
         at += n;
     }
-    Ok((serialize(toc, h, &cols, ncol - ntr, items, &offsets, runs)?, offsets))
+    Ok((serialize(toc, h, &cols, ncol - ntr, items, &offsets, runs, chunk4_override, inline_arrays)?, offsets))
 }
 
 /// Writes `a` with `changes` applied to `out`.
 pub fn rebuild(exe: &Exe, a: &Archive, changes: Vec<Change>, out: &mut dyn Write) -> Result<()> {
     rebuild_edit(exe, a, changes, &Edits::default(), out)
+}
+
+/// Rewrites per-entry picture lists (`COL_PICS`), surface density floats (`COL_DENS`), and TOC
+/// chunk 4 while copying every entry's stored data byte-for-byte unchanged.
+pub fn rewrite_pic_lists(
+    exe: &Exe,
+    a: &Archive,
+    updates: &HashMap<u64, (Vec<u64>, Vec<f32>)>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    for &h in updates.keys() {
+        ensure!(a.entries.iter().any(|e| e.name == h), "{h:016x} is not in the archive");
+    }
+    let (toc, mut raws) = a.raw_toc(exe)?;
+    let mut runs = array_runs(&a.header, &toc)
+        .with_context(|| format!("{}: its table of contents cannot be rewritten", a.label))?;
+
+    // Extract existing chunk 4 (u64 texture name pool).
+    let n0 = a.header.chunk_dir_len() as usize;
+    let b0 = 0x40 + align(n0 * 8, 16);
+    let dir: Vec<(u16, usize)> = (0..n0)
+        .map(|i| (rd16(&toc, 0x40 + i * 8), rd32(&toc, 0x40 + i * 8 + 4) as usize))
+        .collect();
+    let mut old_names: Vec<u64> = Vec::new();
+    if let Some(&(id, off)) = dir.iter().find(|d| d.0 == 4) {
+        let _ = id;
+        let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(a.header.chunk_data_len() as usize);
+        let c4 = &toc[b0 + off..b0 + end];
+        if c4.len() >= 8 {
+            let cnt = rd32(c4, 0) as usize;
+            ensure!(8 + cnt * 8 <= c4.len(), "{}: chunk 4 truncated", a.label);
+            old_names = (0..cnt).map(|i| rd64(c4, 8 + i * 8)).collect();
+        }
+    }
+
+    // Decode each entry's COL_PICS and COL_DENS (applying updates where specified).
+    let mut entry_pics: Vec<Option<Vec<u64>>> = Vec::with_capacity(a.entries.len());
+    let mut entry_dens: Vec<Option<Vec<f32>>> = Vec::with_capacity(a.entries.len());
+    let mut all_names: Vec<u64> = Vec::new();
+
+    for (e, raw) in a.entries.iter().zip(&raws) {
+        if let Some((pics, dens)) = updates.get(&e.name) {
+            all_names.extend_from_slice(pics);
+            entry_pics.push(Some(pics.clone()));
+            entry_dens.push(Some(dens.clone()));
+        } else {
+            let pics = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_PICS) {
+                let abs = rd32(v, 0) as usize;
+                let meta = rd32(v, 4);
+                let cnt = (meta & 0x1FFF_FFFF) as usize;
+                let wd = (meta >> 29) as usize;
+                ensure!(matches!(wd, 1 | 2 | 4) && abs + cnt * wd <= toc.len(), "{}: invalid COL_PICS array", a.label);
+                let mut out_p = Vec::with_capacity(cnt);
+                for k in 0..cnt {
+                    let idx = match wd {
+                        1 => toc[abs + k] as usize,
+                        2 => rd16(&toc, abs + k * 2) as usize,
+                        _ => rd32(&toc, abs + k * 4) as usize,
+                    };
+                    let h = *old_names.get(idx).context("COL_PICS index past chunk 4")?;
+                    out_p.push(h);
+                }
+                all_names.extend_from_slice(&out_p);
+                Some(out_p)
+            } else {
+                None
+            };
+            let dens = if let Some((_, v)) = raw.iter().find(|(c, _)| *c == COL_DENS) {
+                let abs = rd32(v, 0) as usize;
+                let cnt = (rd32(v, 4) & 0x1FFF_FFFF) as usize;
+                ensure!(abs + cnt * 4 <= toc.len(), "{}: invalid COL_DENS array", a.label);
+                Some((0..cnt).map(|k| f32::from_le_bytes(toc[abs + k * 4..abs + k * 4 + 4].try_into().unwrap())).collect())
+            } else {
+                None
+            };
+            entry_pics.push(pics);
+            entry_dens.push(dens);
+        }
+    }
+
+    all_names.sort_unstable();
+    all_names.dedup();
+    let new_wd: u8 = if all_names.len() <= 0xFF {
+        1
+    } else if all_names.len() <= 0xFFFF {
+        2
+    } else {
+        4
+    };
+    let name_idx: HashMap<u64, usize> = all_names.iter().enumerate().map(|(i, &h)| (h, i)).collect();
+
+    let mut new_c4 = Vec::with_capacity(8 + all_names.len() * 8);
+    new_c4.extend_from_slice(&(all_names.len() as u32).to_le_bytes());
+    new_c4.extend_from_slice(&[new_wd, 0, 0, 0]);
+    for &h in &all_names {
+        new_c4.extend_from_slice(&h.to_le_bytes());
+    }
+
+    for (i, raw) in raws.iter_mut().enumerate() {
+        if let Some(pics) = &entry_pics[i] {
+            let mut v = Vec::with_capacity(8 + pics.len() * new_wd as usize);
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(&(((new_wd as u32) << 29) | (pics.len() as u32)).to_le_bytes());
+            for &h in pics {
+                let idx = name_idx[&h];
+                match new_wd {
+                    1 => v.push(idx as u8),
+                    2 => v.extend_from_slice(&(idx as u16).to_le_bytes()),
+                    _ => v.extend_from_slice(&(idx as u32).to_le_bytes()),
+                }
+            }
+            if let Some(slot) = raw.iter_mut().find(|(c, _)| *c == COL_PICS) {
+                slot.1 = v;
+            } else {
+                raw.push((COL_PICS, v));
+            }
+        }
+        if let Some(dens) = &entry_dens[i] {
+            let mut v = Vec::with_capacity(8 + dens.len() * 4);
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(&(dens.len() as u32).to_le_bytes());
+            for &f in dens {
+                v.extend_from_slice(&f.to_le_bytes());
+            }
+            if let Some(slot) = raw.iter_mut().find(|(c, _)| *c == COL_DENS) {
+                slot.1 = v;
+            } else {
+                raw.push((COL_DENS, v));
+            }
+        }
+    }
+
+    runs.retain(|r| r.0 != COL_PICS && r.0 != COL_DENS);
+    let items: Vec<Item> = a
+        .entries
+        .iter()
+        .zip(raws)
+        .map(|(e, raw)| Item {
+            raw,
+            src: Ok((e.offset, e.stored)),
+            size: e.size,
+            ty: e.ty,
+            align: (1u64 << e.offset.trailing_zeros().min(16)).max(16),
+        })
+        .collect();
+
+    let (toc_bytes, offsets) = lay_out(&toc, &a.header, &items, &runs, Some(&new_c4), &[COL_PICS, COL_DENS])?;
+    out.write_all(&toc_bytes)?;
+    let mut pos = toc_bytes.len() as u64;
+    let mut src = std::fs::File::open(&a.path)?;
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| offsets[i]);
+    for i in order {
+        ensure!(offsets[i] >= pos, "layout error: entry at 0x{:X} before 0x{pos:X}", offsets[i]);
+        out.write_all(&vec![0u8; (offsets[i] - pos) as usize])?;
+        if let Ok((off, len)) = items[i].src {
+            src.seek(SeekFrom::Start(a.base + off))?;
+            let n = std::io::copy(&mut (&mut src).take(len), out)?;
+            ensure!(n == len, "{}: short read", a.label);
+            pos = offsets[i] + len;
+        }
+    }
+    Ok(())
 }
 
 /// `rebuild`, with entries removed and renamed (Wardrobe Studio patch).
@@ -464,7 +637,16 @@ fn new_item(mut raw: RawValues, c: Change, form: Form, has: &dyn Fn(u64) -> bool
 /// column order (as the game's archives have it): each chunk value's table, and each array column's
 /// run of arrays copied from the old TOC `toc` (`runs`) to an address of the same alignment mod 16, the
 /// rows' offsets rewritten. Element sizes are not needed.
-fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js: std::ops::Range<usize>, base: usize, runs: &[(u64, usize, usize)], offs: &mut [u32]) -> Result<Vec<u8>> {
+fn section(
+    toc: &[u8],
+    cols: &[(u64, u16, u16, u32)],
+    rows: &[Vec<Vec<u8>>],
+    js: std::ops::Range<usize>,
+    base: usize,
+    runs: &[(u64, usize, usize)],
+    inline_arrays: &[u64],
+    offs: &mut [u32],
+) -> Result<Vec<u8>> {
     let mut vals = Vec::new();
     let mut at = vec![Vec::new(); cols.len()]; // where each row went
     for j in js.clone() {
@@ -476,7 +658,7 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
         }
     }
     for j in js {
-        if cols[j].0 == COL_CHUNKS {
+        if cols[j].0 == COL_CHUNKS || inline_arrays.contains(&cols[j].0) {
             for (r, &a) in rows[j].iter().zip(&at[j]) {
                 vals.resize(align(vals.len(), 8), 0);
                 let rel = (vals.len() - a) as u32;
@@ -508,7 +690,17 @@ fn section(toc: &[u8], cols: &[(u64, u16, u16, u32)], rows: &[Vec<Vec<u8>>], js:
 }
 
 /// Header and TOC for `items` at `offsets`, laid out as 0x14087AFF0 reads it.
-fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize, items: &[Item], offsets: &[u64], runs: &[(u64, usize, usize)]) -> Result<Vec<u8>> {
+fn serialize(
+    toc: &[u8],
+    h: &Header,
+    cols: &[(u64, u16, u16, u32)],
+    nmain: usize,
+    items: &[Item],
+    offsets: &[u64],
+    runs: &[(u64, usize, usize)],
+    chunk4_override: Option<&[u8]>,
+    inline_arrays: &[u64],
+) -> Result<Vec<u8>> {
     let ncol = cols.len();
     let count = items.len();
     // chunks of section B, all but 1 (the key of an encrypted TOC)
@@ -520,6 +712,14 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
         let end = dir.iter().map(|d| d.1).filter(|&o| o > off).min().unwrap_or(h.chunk_data_len() as usize);
         if id != 1 {
             kept.push((id, toc[b0 + off..b0 + end].to_vec()));
+        }
+    }
+    if let Some(c4_bytes) = chunk4_override {
+        if let Some(c4) = kept.iter_mut().find(|c| c.0 == 4) {
+            c4.1 = c4_bytes.to_vec();
+        } else {
+            let pos = kept.iter().position(|c| c.0 > 4).unwrap_or(kept.len());
+            kept.insert(pos, (4, c4_bytes.to_vec()));
         }
     }
     // chunk 9 lists the types of the archive's entries (0xFF: none): { u8 count, u8 types[count] }
@@ -581,10 +781,11 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
     let mut index: Vec<Vec<Option<usize>>> = vec![vec![None; count]; ncol];
     for j in 0..ncol {
         let stride = cols[j].1 as usize;
+        let is_inline_arr = inline_arrays.contains(&cols[j].0);
         let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
         for i in 0..count {
             if let Some(v) = &values[j][i] {
-                let key = v[..stride].to_vec();
+                let key = if is_inline_arr { v.clone() } else { v[..stride].to_vec() };
                 let unique = matches!(cols[j].0, COL_CHUNKS | COL_LOC | COL_LOC_ALT | COL_LOC_RSC);
                 let r = if unique { None } else { seen.get(&key).copied() };
                 let r = r.unwrap_or_else(|| { rows[j].push(v.clone()); seen.insert(key, rows[j].len() - 1); rows[j].len() - 1 });
@@ -600,11 +801,11 @@ fn serialize(toc: &[u8], h: &Header, cols: &[(u64, u16, u16, u32)], nmain: usize
     let idx = align(desc + ncol * 24, w);
     let data = align(idx + nmain * count * w, 8);
     let mut offs = vec![0u32; ncol];
-    let vals = section(toc, cols, &rows, 0..nmain, data, runs, &mut offs)?;
+    let vals = section(toc, cols, &rows, 0..nmain, data, runs, inline_arrays, &mut offs)?;
     let end = align(data + vals.len(), 16);
     let tidx = align(end, w);
     let tdata = align(tidx + (ncol - nmain) * count * w, 8);
-    let tvals = section(toc, cols, &rows, nmain..ncol, tdata, runs, &mut offs)?;
+    let tvals = section(toc, cols, &rows, nmain..ncol, tdata, runs, inline_arrays, &mut offs)?;
     let size = align(tdata + tvals.len(), 16);
 
     let mut t = vec![0u8; size];

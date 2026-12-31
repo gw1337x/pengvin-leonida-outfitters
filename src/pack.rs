@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub const EXPECTED_PACK_VERSION: &str = "2.4.0";
+pub const EXPECTED_PACK_VERSION: &str = "2.4.1";
 pub const SUPPORTED_EDITIONS: &[&str] = &["immersive", "wardrobe-studio", "immersive-menu"];
 /// Config dropdown order (`0` = default `immersive-menu`).
 pub const EDITION_CHOICES: &[&str] = &["immersive-menu", "wardrobe-studio", "immersive"];
@@ -293,7 +293,7 @@ mod tests {
 
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.4.0","edition":"unknown-edition"}"#,
+            br#"{"version":"2.4.1","edition":"unknown-edition"}"#,
         )
         .unwrap();
         let err2 = discover_built_pack(&data, &modd).unwrap_err();
@@ -322,7 +322,7 @@ mod tests {
             fs::write(built.join("mods/rpf/script.rpf"), b"script").unwrap();
             fs::write(
                 built.join(".pengvin-pack.json"),
-                format!(r#"{{"version":"2.4.0","edition":"{edition}"}}"#),
+                format!(r#"{{"version":"2.4.1","edition":"{edition}"}}"#),
             )
             .unwrap();
             fs::write(modd.join("data/WorldOutfits_places.txt"), b"spot\n").unwrap();
@@ -350,7 +350,7 @@ mod tests {
         fs::create_dir_all(built.join("mods/rpf")).unwrap();
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.4.0","edition":"immersive"}"#,
+            br#"{"version":"2.4.1","edition":"immersive"}"#,
         )
         .unwrap();
         fs::write(built.join("pack/wardrobe000/a.rpf"), b"x").unwrap();
@@ -474,9 +474,15 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
         let work = temp_dir("ws-work");
         fs::create_dir_all(modd.join("setup/tools/studio/data")).unwrap();
         fs::create_dir_all(modd.join("setup/tools/storesign/recipe")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/leonidastore/kit")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/leonidastore/pkg")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/leonidacars/recipe")).unwrap();
         fs::create_dir_all(modd.join("setup/tools/psinw")).unwrap();
         fs::write(modd.join("setup/tools/studio/studio_add.py"), b"# studio\n").unwrap();
         fs::write(modd.join("setup/tools/storesign/sign_build.py"), b"# sign\n").unwrap();
+        fs::write(modd.join("setup/tools/leonidastore/store_build.py"), b"# store\n").unwrap();
+        fs::write(modd.join("setup/tools/leonidastore/pkg/win.pyd"), b"win").unwrap();
+        fs::write(modd.join("setup/tools/leonidacars/cars.py"), b"# cars\n").unwrap();
         let fake_ws = modd.join("bin/wssign");
         fs::create_dir_all(fake_ws.parent().unwrap()).unwrap();
         fs::write(&fake_ws, b"#!/bin/sh\nexit 0\n").unwrap();
@@ -493,11 +499,17 @@ spec.loader.exec_module(bp)
 os.environ["PATH"] = ""
 ws = bp.ensure_wssign(modd, work, None)
 assert ws is not None and ws.is_file() and os.access(ws, os.X_OK)
-view = bp.stage_setup_view(modd / "setup", work, ws)
-for d in ("studio", "storesign"):
+view = bp.stage_setup_view(modd / "setup", work, ws, pathlib.Path(sys.executable))
+for d in ("studio", "storesign", "leonidastore"):
     exe = view / "tools" / d / "wssign.exe"
     assert exe.is_file() and os.access(exe, os.X_OK), f"missing {exe}"
     assert not (modd / "setup" / "tools" / d / "wssign.exe").exists(), "mod_dir modified!"
+assert not (view / "tools" / "leonidastore" / "pkg").exists(), "Windows pkg/ must not be staged!"
+assert (view / "tools" / "leonidastore" / "store_build.py").is_file()
+compile((view / "tools" / "leonidastore" / "store_build.py").read_text(encoding="utf-8"), "store_build.py", "exec")
+for bin_name in ("signtrial.exe", "vehpack.exe"):
+    exe = view / "tools" / "leonidacars" / bin_name
+    assert exe.is_file() and os.access(exe, os.X_OK), f"missing {exe}"
 assert (view / "tools" / "psinw").is_symlink()
 "#;
         let out = std::process::Command::new("python3")
@@ -528,9 +540,10 @@ bp = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = bp
 spec.loader.exec_module(bp)
 
-fake_setup = types.SimpleNamespace(STORE_SIGN="A")
+fake_setup = types.SimpleNamespace(STORE_SIGN="A", LEAVE_OUT=set())
 bp.apply_no_wssign_fallback(fake_setup)
 assert fake_setup.STORE_SIGN == ""
+assert {"new_store", "store_cars"}.issubset(fake_setup.LEAVE_OUT)
 
 c = types.SimpleNamespace(B=lambda name: str(scratch / name))
 fake_setup.start_ours(c)

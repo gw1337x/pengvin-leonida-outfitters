@@ -4,10 +4,11 @@
 Runs SirReborn's unmodified `setup/setup.py` (and `setup/icons.py` for editions
 with pause-menu pages) on Linux using native Linux builds of `vicerpf` (MIT,
 pinned commit 144a3d80cf8a8468e50ae70cc5b759322af81def +
-`setup/tools/vicerpf/wardrobe-studio.patch`) and `wssign` (for the furnished
-studio room, store signage, backpacks, and street bags), building into a staging
-directory and atomically swapping into `<data_dir>/built/` without touching the
-title folder or mod install directory on disk.
+`setup/tools/vicerpf/wardrobe-studio.patch`) and `wssign` (for the Decor
+District store, its two vehicles, the furnished studio room, store signage,
+backpacks, and street bags), building into a staging directory and atomically
+swapping into `<data_dir>/built/` without touching the title folder or mod
+install directory on disk.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -27,14 +29,9 @@ from pathlib import Path
 
 VICERPF_REPO = "https://github.com/0x000NULL/vicerpf.git"
 VICERPF_REV = "144a3d80cf8a8468e50ae70cc5b759322af81def"
-PACK_VERSION = "2.4.0"
+PACK_VERSION = "2.4.1"
 SUPPORTED_EDITIONS = ("immersive", "wardrobe-studio", "immersive-menu")
 WSSIGN_TOOLS = ("storesign", "bagmodels", "npcbags", "studio")
-# Decor District custom store (needs Windows-bundled Pillow/NumPy + Windows subprocess flags) and
-# its 2 vehicles (needs Windows-only vehpack.exe / signtrial.exe) are left out on Linux; all
-# clothes are sold in the Ocean Beach store (with our signage) just as upstream does when those
-# two add-ons are unchecked.
-LINUX_LEAVE_OUT = ("new_store", "store_cars")
 
 
 def vicerpf_cache_path(data_dir: Path, patch_path: Path) -> Path:
@@ -148,7 +145,7 @@ def ensure_wssign(mod_dir: Path, data_dir: Path, explicit: str | None) -> Path |
     if not (wssign_src / "Cargo.toml").is_file() or not shutil.which("cargo"):
         return None
 
-    print("Building Linux wssign (studio room, store signage, bags)...")
+    print("Building Linux wssign (store, vehicles, studio room, signage, bags)...")
     bin_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="lo-wssign-") as tmp:
         target_dir = Path(tmp) / "target"
@@ -157,7 +154,7 @@ def ensure_wssign(mod_dir: Path, data_dir: Path, explicit: str | None) -> Path |
             cwd=str(wssign_src),
         )
         if res.returncode != 0:
-            print("warning: could not build wssign; continuing without optional studio room / signage / bag archives")
+            print("warning: could not build wssign; continuing without optional store / studio room / signage / bag archives")
             return None
         built = target_dir / "release" / "wssign"
         if not built.is_file():
@@ -170,10 +167,203 @@ def ensure_wssign(mod_dir: Path, data_dir: Path, explicit: str | None) -> Path |
     return bin_path
 
 
-def stage_setup_view(setup_dir: Path, work_dir: Path, wssign_bin: Path) -> Path:
+def python_has_store_deps(py_exe: Path) -> bool:
+    if not py_exe.is_file() or not os.access(py_exe, os.X_OK):
+        return False
+    res = subprocess.run(
+        [str(py_exe), "-I", "-B", "-c", "import PIL, numpy"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+    )
+    return res.returncode == 0
+
+
+def find_store_python(mod_dir: Path, explicit: str | None) -> Path | None:
+    if explicit:
+        p = Path(explicit).expanduser().resolve()
+        if not python_has_store_deps(p):
+            raise SystemExit(
+                f"error: --store-python {p} is missing or cannot import PIL and numpy"
+            )
+        return p
+    bundled = mod_dir / "bin" / "py" / "bin" / "python3"
+    if python_has_store_deps(bundled):
+        return bundled
+    current = Path(sys.executable)
+    if python_has_store_deps(current):
+        return current
+    return None
+
+
+def write_linux_store_build_wrapper(
+    dst_path: Path, upstream_store_build: Path, store_python: Path
+) -> None:
+    """Write a POSIX wrapper for upstream `tools/leonidastore/store_build.py`.
+
+    - Strips Windows-only `creationflags` from `subprocess.Popen` inside both
+      `store_build.py` itself and every child script it spawns via `W/py/python.exe`.
+    - Replaces `store_build.python()` (which copies Windows `python.exe`) with a small
+      shell wrapper + `sitecustomize.py` pointing at `store_python`.
+    - Restores `+x` on `wssign.exe` copies made via `shutil.copyfile`.
+    """
+    wrapper = f"""#!/usr/bin/env python3
+import os, shlex, shutil, subprocess, sys
+from pathlib import Path
+
+UPSTREAM = {str(upstream_store_build)!r}
+STORE_PYTHON = {str(store_python)!r}
+
+if os.name != "nt":
+    _orig_popen = subprocess.Popen.__init__
+    def _popen_init(self, *args, **kwargs):
+        kwargs.pop("creationflags", None)
+        return _orig_popen(self, *args, **kwargs)
+    subprocess.Popen.__init__ = _popen_init
+
+    _orig_copyfile = shutil.copyfile
+    def _copyfile(src, dst, *args, **kwargs):
+        out = _orig_copyfile(src, dst, *args, **kwargs)
+        if str(dst).endswith("wssign.exe"):
+            os.chmod(dst, 0o755)
+        return out
+    shutil.copyfile = _copyfile
+
+ns = {{"__name__": "upstream_store_build", "__file__": os.path.abspath(__file__)}}
+with open(UPSTREAM, "r", encoding="utf-8") as _f:
+    exec(compile(_f.read(), os.path.abspath(__file__), "exec"), ns)
+
+if os.name != "nt":
+    def _linux_python():
+        py_dir = Path(ns["W"]) / "py"
+        site_dir = py_dir / "site"
+        site_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "sitecustomize.py").write_text(
+            "import os, subprocess, sys\\n"
+            "if os.name != 'nt':\\n"
+            "    _orig_popen = subprocess.Popen.__init__\\n"
+            "    def _popen_init(self, *args, **kwargs):\\n"
+            "        kwargs.pop('creationflags', None)\\n"
+            "        return _orig_popen(self, *args, **kwargs)\\n"
+            "    subprocess.Popen.__init__ = _popen_init\\n"
+            "_a = [x for x in sys.orig_argv[1:] if not x.startswith('-')]\\n"
+            "if _a and _a[0].endswith('.py'):\\n"
+            "    sys.path.insert(0, os.path.dirname(os.path.abspath(_a[0])))\\n",
+            encoding="utf-8",
+        )
+        py_exe = Path(ns["PY"])
+        py_exe.write_text(
+            "#!/bin/sh\\n"
+            f"export PYTHONPATH={{shlex.quote(str(site_dir))}}${{{{PYTHONPATH:+:$PYTHONPATH}}}}\\n"
+            f"exec {{shlex.quote(STORE_PYTHON)}} -B -X utf8 \\"$@\\"\\n",
+            encoding="utf-8",
+        )
+        py_exe.chmod(0o755)
+
+    _sections = {{
+        "hall", "activity", "race", "stock", "work", "vault", "rooms",
+        "western", "cabin", "shoes", "hats", "checkout", "costumes",
+    }}
+    _section_parents = (
+        "m/tree/visit-3/site/sections",
+        "m/tree/visit-3/detail",
+        "m/tree/visit-3/site/lead/layer",
+        "a/store-team-1/visit-3/detail",
+    )
+
+    def _norm_rel(rel):
+        rel = rel.replace("\\\\", "/")
+        for pref in _section_parents:
+            p = pref + "/"
+            if rel.startswith(p):
+                rest = rel[len(p):]
+                seg, sep, tail = rest.partition("/")
+                if seg in _sections:
+                    return p + seg.upper() + sep + tail
+        return rel
+
+    _orig_unpack = ns["unpack"]
+    def _linux_unpack():
+        _orig_unpack()
+        import re as _re
+        w_root = ns["W"].rstrip("/")
+        # Upstream kit/ stores the 13 store section subdirectories lowercase on disk, while
+        # scripts and JSON files reference them uppercase (Windows NTFS is case-insensitive).
+        for parent_rel in _section_parents:
+            parent = os.path.join(w_root, parent_rel)
+            if not os.path.isdir(parent):
+                continue
+            for name in list(os.listdir(parent)):
+                if name in _sections:
+                    src_d = os.path.join(parent, name)
+                    dst_d = os.path.join(parent, name.upper())
+                    if os.path.isdir(src_d) and not os.path.exists(dst_d):
+                        os.rename(src_d, dst_d)
+        real_map = {{}}
+        for r, ds, fs in os.walk(w_root):
+            for name in ds + fs:
+                rel = os.path.relpath(os.path.join(r, name), w_root).replace("\\\\", "/")
+                real_map[rel.lower()] = rel
+        pat = _re.compile(_re.escape(w_root) + r'''/([^"'\\s\\r\\n,;\\)\\]]+)''')
+        for r, _, fs in os.walk(w_root):
+            for name in fs:
+                if not name.endswith((".json", ".tsv", ".py", ".txt")):
+                    continue
+                p = os.path.join(r, name)
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    txt = fh.read()
+                if w_root not in txt:
+                    continue
+                changed = False
+                def _fix(m):
+                    nonlocal changed
+                    rel = m.group(1).replace("\\\\", "/").rstrip("/")
+                    actual = real_map.get(rel.lower())
+                    if actual and actual != rel:
+                        changed = True
+                        return w_root + "/" + actual + ("/" if m.group(1).endswith("/") else "")
+                    return m.group(0)
+                new_txt = pat.sub(_fix, txt)
+                if changed:
+                    with open(p, "w", encoding="utf-8", newline="") as fh:
+                        fh.write(new_txt)
+    ns["unpack"] = _linux_unpack
+
+    ns["python"] = _linux_python
+    ns["quiet"] = lambda: None
+
+    _orig_get = ns["get"]
+    def _linux_get(line):
+        parts = line.rstrip("\\r\\n").split("\\t", 1)
+        if len(parts) == 2:
+            line = _norm_rel(parts[0]) + "\\t" + parts[1] + "\\n"
+        return _orig_get(line)
+    ns["get"] = _linux_get
+
+    _orig_pic = ns["pic"]
+    def _linux_pic(item):
+        key, dsts = item
+        return _orig_pic((key, [_norm_rel(d) for d in dsts]))
+    ns["pic"] = _linux_pic
+
+if __name__ == "__main__":
+    try:
+        ns["main"]()
+    except OSError as e:
+        ns["stop"](e)
+"""
+    dst_path.write_text(wrapper, encoding="utf-8")
+    dst_path.chmod(0o755)
+
+
+def stage_setup_view(
+    setup_dir: Path,
+    work_dir: Path,
+    wssign_bin: Path,
+    store_python: Path | None = None,
+) -> Path:
     """Create a lightweight staged copy of setup/tools inside work_dir with native Linux
-    `wssign` placed at `<tool>/wssign.exe` so upstream scripts run unmodified without writing
-    into `mod_dir`.
+    `wssign` placed at `<tool>/wssign.exe` (and `signtrial.exe` / `vehpack.exe` for
+    `leonidacars`) so upstream scripts run unmodified without writing into `mod_dir`.
     """
     view = work_dir / "_setup_view"
     tools_dst = view / "tools"
@@ -196,6 +386,32 @@ def stage_setup_view(setup_dir: Path, work_dir: Path, wssign_bin: Path) -> Path:
                     ws_exe.unlink()
                 shutil.copy2(wssign_bin, ws_exe)
                 ws_exe.chmod(0o755)
+            elif entry.is_dir() and entry.name == "leonidastore":
+                dst.mkdir(parents=True, exist_ok=True)
+                for child in entry.iterdir():
+                    if child.name in ("wssign.exe", "pkg", "store_build.py", "__pycache__"):
+                        continue
+                    (dst / child.name).symlink_to(child)
+                ws_exe = dst / "wssign.exe"
+                shutil.copy2(wssign_bin, ws_exe)
+                ws_exe.chmod(0o755)
+                upstream_sb = entry / "store_build.py"
+                if upstream_sb.is_file() and store_python is not None:
+                    write_linux_store_build_wrapper(
+                        dst / "store_build.py", upstream_sb, store_python
+                    )
+                elif upstream_sb.is_file():
+                    (dst / "store_build.py").symlink_to(upstream_sb)
+            elif entry.is_dir() and entry.name == "leonidacars":
+                dst.mkdir(parents=True, exist_ok=True)
+                for child in entry.iterdir():
+                    if child.name in ("signtrial.exe", "vehpack.exe", "__pycache__"):
+                        continue
+                    (dst / child.name).symlink_to(child)
+                for bin_name in ("signtrial.exe", "vehpack.exe"):
+                    exe = dst / bin_name
+                    shutil.copy2(wssign_bin, exe)
+                    exe.chmod(0o755)
             else:
                 dst.symlink_to(entry)
 
@@ -206,9 +422,90 @@ def stage_setup_view(setup_dir: Path, work_dir: Path, wssign_bin: Path) -> Path:
     return view
 
 
+def apply_linux_store_hooks(setup, store_python: Path, active_jobs: list) -> None:
+    """Adapt upstream `start_store` / `store_stop` for Linux:
+    - Uses `store_python` (bundled portable Python or system Python with PIL + numpy).
+    - Removes the Windows-only 120-char MAX_PATH restriction on the work folder.
+    - Runs `store_build.py` in its own POSIX session so cancellation kills all child steps.
+    """
+
+    def _start_store(c):
+        c.store, c.store_job = False, None
+        setup.STORE_OFF.clear()
+        os.environ["WS_NO_NEW_STORE"] = "1"
+        if not c.stores or "new_store" in setup.LEAVE_OUT or not os.path.isdir(setup.STORE_DIR):
+            return
+        w = os.path.join(c.work, "s")
+        shutil.rmtree(w, ignore_errors=True)
+        os.makedirs(w)
+        free = shutil.disk_usage(c.work).free / 1e9
+        if free < setup.STORE_GB:
+            return setup.store_note(
+                f"{free:.1f} GB free, {setup.STORE_GB} needed",
+                f"there was not enough disk space for it ({setup.STORE_GB:.0f} GB)",
+            )
+        try:
+            with open(os.path.join(w, "store.log"), "w", encoding="utf-8") as f:
+                c.store_job = subprocess.Popen(
+                    [
+                        str(store_python),
+                        "-I",
+                        "-X",
+                        "utf8",
+                        "-B",
+                        os.path.join(setup.STORE_DIR, "store_build.py"),
+                        setup.VICERPF,
+                        os.path.join(setup.HERE, "tools", "studio", "wssign.exe"),
+                        c.game,
+                        os.path.join(w, "w"),
+                        os.path.join(w, "o"),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    stdout=f,
+                    stderr=f,
+                    env={**os.environ, **({"STORE_GENTLE": "1"} if setup.GENTLE else {})},
+                    start_new_session=True,
+                )
+            active_jobs.append(c.store_job)
+            if setup.GENTLE:
+                c.store_job.wait(3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            setup.store_stop(c)
+            setup.store_note(e, "it could not be made")
+
+    def _store_stop(c):
+        p = getattr(c, "store_job", None)
+        c.store_job = None
+        if p is None or p.poll() is not None:
+            return
+        terminate_process_group(p)
+
+    setup.start_store = _start_store
+    setup.store_stop = _store_stop
+
+
+def terminate_process_group(p: subprocess.Popen) -> None:
+    if p.poll() is not None:
+        return
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+        p.wait(timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.kill()
+            p.wait(timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def apply_no_wssign_fallback(setup) -> None:
     """Configure upstream setup.py to skip optional wssign-built archives cleanly."""
     setup.STORE_SIGN = ""
+    setup.LEAVE_OUT.update(("new_store", "store_cars"))
 
     def _start_ours_noop(c):
         c.ours = None
@@ -279,7 +576,7 @@ def main() -> None:
     default_data = Path.home() / ".local/share/PengVIn/mods/.pengvin/data/leonida-outfitters"
 
     ap = argparse.ArgumentParser(
-        description="Build Leonida Outfitters v2.4.0 archives locally for PengVIn ABI 1.8 overlay."
+        description="Build Leonida Outfitters v2.4.1 archives locally for PengVIn ABI 1.8 overlay."
     )
     ap.add_argument(
         "--title-dir",
@@ -306,6 +603,11 @@ def main() -> None:
         "--wssign",
         default=None,
         help="Optional path to an already-built Linux wssign binary.",
+    )
+    ap.add_argument(
+        "--store-python",
+        default=None,
+        help="Optional path to a Python 3 binary with Pillow (PIL) and NumPy for building the Decor District store.",
     )
     ap.add_argument(
         "--keep-work",
@@ -339,6 +641,7 @@ def main() -> None:
 
     vicerpf_bin = ensure_vicerpf(mod_dir, bin_path, patch_path, args.vicerpf)
     wssign_bin = ensure_wssign(mod_dir, data_dir, args.wssign)
+    store_python = find_store_python(mod_dir, args.store_python)
 
     if staging_dir.exists():
         shutil.rmtree(staging_dir)
@@ -348,15 +651,28 @@ def main() -> None:
     # Run SirReborn's unmodified setup.py build with VICERPF pointing to the Linux binary.
     setup = load_upstream_setup(setup_py)
     setup.VICERPF = str(vicerpf_bin)
-    setup.LEAVE_OUT.update(LINUX_LEAVE_OUT)
+    active_jobs: list[subprocess.Popen] = []
 
     if wssign_bin is not None:
-        setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin)
+        setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin, store_python)
         setup.HERE = str(setup_view)
         setup.SIGN_TOOLS = str(setup_view / "tools" / "storesign")
+        setup.STORE_DIR = str(setup_view / "tools" / "leonidastore")
+        setup.CARS_DIR = str(setup_view / "tools" / "leonidacars")
+        has_store_assets = (setup_py.parent / "tools" / "leonidastore" / "store_build.py").is_file()
+        if has_store_assets and store_python is not None:
+            apply_linux_store_hooks(setup, store_python, active_jobs)
+        else:
+            if has_store_assets and store_python is None:
+                print(
+                    "warning: Pillow (PIL) and NumPy are unavailable; leaving out the Decor District store and its two vehicles "
+                    "(install the prebuilt release or python3-pil + python3-numpy to include them)",
+                    flush=True,
+                )
+            setup.LEAVE_OUT.update(("new_store", "store_cars"))
     else:
-        # Fallback when wssign is unavailable: skip optional store signage, bags, watches, and studio
-        # room (the plugin falls back to its own prop-built room cleanly).
+        # Fallback when wssign is unavailable: skip optional store, vehicles, store signage, bags,
+        # watches, and studio room (the plugin falls back to its own prop-built room cleanly).
         apply_no_wssign_fallback(setup)
 
     setup.setup_subst(game=str(title_dir), mods=None, out=str(staging_dir), work=str(work_dir), src=None)
@@ -373,12 +689,19 @@ def main() -> None:
     setup.merge.ASK = setup.merge.ask_options("", "stop")
     setup.merge.ASK_YES = ask_yes
 
+    def cleanup_jobs() -> None:
+        for job in active_jobs:
+            terminate_process_group(job)
+        active_jobs.clear()
+
     def on_sigterm(_signum, _frame):
+        cleanup_jobs()
         raise SystemExit("STOPPED: interrupted by SIGTERM")
 
     signal.signal(signal.SIGTERM, on_sigterm)
 
     def cleanup_failed_staging() -> None:
+        cleanup_jobs()
         if staging_log.is_file():
             try:
                 shutil.copy2(staging_log, data_dir / "setup.log")
@@ -424,6 +747,8 @@ def main() -> None:
     except BaseException:
         cleanup_failed_staging()
         raise
+    finally:
+        cleanup_jobs()
 
     meta = {
         "version": PACK_VERSION,

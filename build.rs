@@ -121,6 +121,7 @@ fn main() {
         plugin_src.join("tattooreplace.cpp"),
         plugin_src.join("tattoostudio.cpp"),
         plugin_src.join("ui.cpp"),
+        plugin_src.join("unlockrepair.cpp"),
         plugin_src.join("updatecheck.cpp"),
         plugin_src.join("util.cpp"),
         plugin_src.join("vaultbuy.cpp"),

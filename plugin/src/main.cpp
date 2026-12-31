@@ -32,6 +32,7 @@
 #include "tattoopage.h"
 #include "tattoostudio.h"
 #include "ui.h"
+#include "unlockrepair.h"
 #include "updatecheck.h"
 #include "vaultbuy.h"
 #include "vest.h"
@@ -79,11 +80,12 @@ void studioScriptMain() {
         pagemarks::load();
         updatecheck::start();
     }
-    ws::log("Leonida Outfitters 2.4.0 ready on build %u (PengVIn ABI 1.8, UiKit %s)",
+    ws::log("Leonida Outfitters 2.4.1 ready on build %u (PengVIn ABI 1.8, UiKit %s)",
             getGameVersion(), uiVersionString());
     for (;;) {
         PERF_TICK(kOwnedTick, ownedindex::tick());
         PERF_TICK(kPayout, payoutfix::tick());
+        PERF_TICK(kUnlockRepair, unlockrepair::tick());
         PERF_TICK(kUi, ui::tick());
         PERF_TICK(kShop, nativeshop::tick());
         PERF_TICK(kPagePieces, pagemarks::tick(nativeshop::busy()));

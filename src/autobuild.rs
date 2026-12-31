@@ -93,7 +93,7 @@ impl ProgressDialog {
             "zenity",
             "--progress",
             "--title=Leonida Outfitters",
-            "--text=Preparing Leonida Outfitters. This happens once and takes about a minute.",
+            "--text=Preparing Leonida Outfitters (clothing pack, Decor District store, and vehicles). This happens once and takes a few minutes.",
             "--percentage=0",
             "--auto-close",
             "--cancel-label=Continue in Background",
@@ -120,7 +120,7 @@ impl ProgressDialog {
                     &[
                         "notify-send",
                         "Leonida Outfitters",
-                        "Preparing clothing pack (happens once, ~1 min)...",
+                        "Preparing clothing pack and Decor District store (happens once, a few minutes)...",
                     ],
                     None,
                     0,
@@ -314,11 +314,16 @@ fn monitor_pipes(
                             } else if line.starts_with("BUILD DONE:")
                                 || line.starts_with("Ready!")
                                 || line.starts_with("STOPPED:")
+                                || line.trim_start().starts_with("the store in Decor District")
+                                || line.trim_start().starts_with("our vehicles:")
                             {
                                 if line.starts_with("Ready!") {
                                     saw_ready = true;
                                 }
                                 if let Ok(mut st) = lock.lock() {
+                                    if line.trim_start().starts_with("the store in Decor District is still being made") {
+                                        st.current_title = "building the Decor District store (a few minutes)...".to_owned();
+                                    }
                                     st.push_log(
                                         LogLevel::Info,
                                         format!("Leonida Outfitters [build]: {line}"),
@@ -464,22 +469,31 @@ impl AutoBuilder {
 
         let script_s = script.to_string_lossy().into_owned();
         let data_s = data_dir.to_string_lossy().into_owned();
-        let argv = [
-            "python3",
-            "-B",
-            "-u",
-            script_s.as_str(),
-            "--title-dir",
-            title_dir,
-            "--data-dir",
-            data_s.as_str(),
-            "--edition",
-            edition,
-        ];
-        let started = host
-            .programs()
-            .start(&argv, None, 0, false)
-            .map_err(|e| format!("failed to launch python3 pack builder: {e}"))?;
+        let bundled_py = mod_dir.join("bin").join("py").join("bin").join("python3");
+        let py_s = bundled_py
+            .is_file()
+            .then(|| bundled_py.to_string_lossy().into_owned());
+        let start_with = |python_exe: &str| {
+            let argv = [
+                python_exe,
+                "-B",
+                "-u",
+                script_s.as_str(),
+                "--title-dir",
+                title_dir,
+                "--data-dir",
+                data_s.as_str(),
+                "--edition",
+                edition,
+            ];
+            host.programs().start(&argv, None, 0, false)
+        };
+        let started = if let Some(ref py_path) = py_s {
+            start_with(py_path.as_str()).or_else(|_| start_with("python3"))
+        } else {
+            start_with("python3")
+        }
+        .map_err(|e| format!("failed to launch python3 pack builder: {e}"))?;
 
         let pid = started.pid;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -487,7 +501,7 @@ impl AutoBuilder {
             Mutex::new(SharedState {
                 logs: VecDeque::new(),
                 toasts: VecDeque::from([(
-                    format!("Leonida Outfitters: building {edition} pack (~1 min)..."),
+                    format!("Leonida Outfitters: building {edition} pack (a few minutes)..."),
                     8000,
                 )]),
                 current_step: 0,

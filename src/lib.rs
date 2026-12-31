@@ -1,4 +1,4 @@
-//! Leonida Outfitters (unofficial PengVIn Linux port, v2.4.0, ABI v1.8).
+//! Leonida Outfitters (unofficial PengVIn Linux port, v2.4.1, ABI v1.8).
 //!
 //! - Uses PengVIn ABI v1.8 `host.files().overlay` to mount locally built `pack/wardrobe000` and
 //!   rebuilt archives (`common.rpf`, `data.rpf`, `script.rpf`) read-only without modifying the
@@ -36,7 +36,7 @@ use crate::pack::{BuiltPack, EDITION_CHOICES, built_edition, discover_built_pack
 
 const SUPPORTED_TITLE_TIMESTAMP: u32 = 1_794_606_036;
 const SUPPORTED_TITLE_IMAGE_SIZE: u32 = 0x0B06_D000;
-const AUTO_BUILD_WAIT_TIMEOUT: Duration = Duration::from_secs(240);
+const AUTO_BUILD_WAIT_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Returns the `EDITION_CHOICES` index of the pack built last, also when it is from an older
 /// version and must be rebuilt, so upgrading users with no saved `edition` setting keep their
@@ -340,7 +340,7 @@ impl NativeMod for LeonidaOutfitters {
                         host.log(
                             LogLevel::Info,
                             &format!(
-                                "Leonida Outfitters: preparing {wanted_edition} pack into {}/built (~1 min, once)",
+                                "Leonida Outfitters: preparing {wanted_edition} pack into {}/built (~2-4 min, once)",
                                 data_dir.display()
                             ),
                         );
@@ -528,7 +528,7 @@ mod tests {
         BuiltPack {
             root: PathBuf::from("/tmp/fake-built"),
             meta: PackMeta {
-                version: "2.4.0".to_owned(),
+                version: "2.4.1".to_owned(),
                 edition: edition.to_owned(),
                 built_at: "2026-12-31T00:00:00Z".to_owned(),
             },
@@ -655,7 +655,7 @@ mod tests {
     #[test]
     fn runtime_plan_starts_studio_runtime_on_every_edition_and_gates_pages() {
         let meta = |edition: &str| PackMeta {
-            version: "2.4.0".to_owned(),
+            version: "2.4.1".to_owned(),
             edition: edition.to_owned(),
             built_at: "2026-12-31T00:00:00Z".to_owned(),
         };

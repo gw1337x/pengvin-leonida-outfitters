@@ -79,7 +79,8 @@ fn main() -> Result<()> {
         }
         "add" => {
             let a = Archive::open(&exe, Path::new(s(1)?))?;
-            let (mut ours, mut lists): (_, Vec<(u64, u32, Vec<u8>, String)>) = (vec![], vec![]);
+            type ListEntry = (u64, u32, Vec<u8>, String);
+            let (mut ours, mut lists): (_, Vec<ListEntry>) = (vec![], vec![]);
             for x in v.get(3..).context("no archives")? {
                 let (n, f) = x.split_once('=').context("<data/name>=<file.rpf>")?;
                 let bytes = std::fs::read(f)?;
@@ -134,6 +135,95 @@ fn main() -> Result<()> {
                 }
                 println!("{}: rows {mine:?} of {} are ours; all other {} entries byte for byte the same", s(2)?, b.entries.len(), a.entries.len());
             }
+        }
+        "keep" => {
+            let a = open(&exe, s(1)?, s(2)?)?;
+            let (mut ch, mut want) = (vec![], vec![]);
+            for x in v.get(4..).context("no entries")? {
+                let (n, f) = x.split_once('=').context("name=file")?;
+                let name = hash::name64(n);
+                let hit: Vec<_> = a.entries.iter().filter(|e| e.name == name).collect();
+                ensure!(!hit.is_empty(), "{n}: entry not found");
+                ensure!(hit.len() == 1, "{n}: two entries of this name");
+                ensure!(hit[0].virt == 0 || hit[0].virt == hit[0].size, "{n} has a physical block");
+                let bytes = std::fs::read(f)?;
+                let virt = (hit[0].virt != 0).then_some(bytes.len() as u64);
+                want.push((name, hit[0].ty, bytes.clone()));
+                ch.push(Change { name, hash32: hit[0].hash32, ty: hit[0].ty, bytes, raw: false, virt });
+            }
+            ensure!(!want.is_empty(), "no entries");
+            let ed = Edits {
+                remove: a.entries.iter().filter(|e| !ch.iter().any(|w| w.name == e.name && w.ty == e.ty)).map(|e| (e.name, e.ty)).collect(),
+                rename: vec![],
+                like: vec![],
+            };
+            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(s(3)?)?)?;
+            let c = read_back(&exe, Path::new(s(3)?))?;
+            ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
+            for (name, ty, bytes) in &want {
+                let e = c.entries.iter().find(|e| e.name == *name && e.ty == *ty).context("read back: entry missing")?;
+                ensure!(c.read(&exe, e)? == *bytes, "read back: {name:016x} differs");
+                println!("{name:016x} {} bytes, reads back the same", bytes.len());
+            }
+        }
+        "veh" => {
+            let a = open(&exe, s(1)?, s(2)?)?;
+            let (mut ch, mut like, mut want) = (vec![], vec![], vec![]);
+            for x in v.get(4..).context("no entries")? {
+                let p: Vec<&str> = x.split('=').collect();
+                ensure!(p.len() == 4, "<new>=<pattern>=<file>=<virtual size>, not {x}");
+                let (name, h32, pat) = (hash::name64(p[0]), hash::joaat(p[0]), hash::name64(p[1]));
+                let (bytes, virt) = (std::fs::read(p[2])?, p[3].parse::<u64>()?);
+                let hit: Vec<_> = a.entries.iter().filter(|e| e.name == pat && e.virt == virt).collect();
+                ensure!(hit.len() == 1, "{}: not one entry with virtual size {virt}", p[1]);
+                let eff_virt = if virt != 0 { Some(virt) } else { None };
+                let eff_h32 = hit[0].hash32.map(|_| h32);
+                want.push((name, hit[0].ty, bytes.clone(), eff_virt));
+                let c = Change { name, hash32: eff_h32, ty: hit[0].ty, bytes, raw: false, virt: eff_virt };
+                if name == pat { ch.push(c) } else { like.push((pat, hit[0].ty, c)) }
+            }
+            ensure!(!want.is_empty(), "no entries");
+            let ed = Edits {
+                remove: a.entries.iter().filter(|e| !ch.iter().any(|w| w.name == e.name && w.ty == e.ty)).map(|e| (e.name, e.ty)).collect(),
+                rename: vec![],
+                like,
+            };
+            rebuild_edit(&exe, &a, ch, &ed, &mut std::fs::File::create(s(3)?)?)?;
+            let c = read_back(&exe, Path::new(s(3)?))?;
+            ensure!(c.entries.len() == want.len(), "read back: {} entries", c.entries.len());
+            for (name, ty, bytes, virt) in &want {
+                let e = c.entries.iter().find(|e| e.name == *name && e.ty == *ty).context("read back: entry missing")?;
+                if let Some(v) = virt { ensure!(e.virt == *v, "read back: {name:016x} virt differs"); }
+                ensure!(c.read(&exe, e)? == *bytes, "read back: {name:016x} differs");
+                println!("{name:016x} joaat {:08x} {} bytes, read back the same", e.hash32.unwrap_or(0), bytes.len());
+            }
+        }
+        "lists" => {
+            let a = Archive::open(&exe, Path::new(s(1)?))?;
+            let txt = std::fs::read_to_string(s(2)?)?;
+            let mut updates: std::collections::HashMap<u64, (Vec<u64>, Vec<f32>)> = std::collections::HashMap::new();
+            for line in txt.lines() {
+                let line = line.trim();
+                if line.is_empty() { continue; }
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                ensure!(parts.len() == 3, "expected '<name64> <pics> <dens>', got {line}");
+                let h = u64::from_str_radix(parts[0], 16)?;
+                let pics: Vec<u64> = if parts[1].is_empty() {
+                    vec![]
+                } else {
+                    parts[1].split(',').filter(|s| !s.is_empty()).map(|s| u64::from_str_radix(s, 16)).collect::<std::result::Result<_, _>>()?
+                };
+                let dens_v: Vec<f32> = parts[2].split(',').filter(|s| !s.is_empty()).map(|s| s.parse::<f32>()).collect::<std::result::Result<_, _>>()?;
+                updates.insert(h, (pics, dens_v));
+            }
+            rewrite_pic_lists(&exe, &a, &updates, &mut std::io::BufWriter::new(std::fs::File::create(s(3)?)?))?;
+            let b = read_back(&exe, Path::new(s(3)?))?;
+            ensure!(b.entries.len() == a.entries.len(), "read back: {} entries", b.entries.len());
+            for (ea, eb) in a.entries.iter().zip(&b.entries) {
+                ensure!((ea.name, ea.ty, ea.hash32, ea.stored) == (eb.name, eb.ty, eb.hash32, eb.stored), "entry {:016x} changed", ea.name);
+                ensure!(a.read_raw(ea)? == b.read_raw(eb)?, "entry {:016x} changed", ea.name);
+            }
+            println!("{} of {} rows with their own list, all entries byte for byte the same", updates.len(), b.entries.len());
         }
         "find" => {
             let a = open(&exe, s(1)?, s(2)?)?;
