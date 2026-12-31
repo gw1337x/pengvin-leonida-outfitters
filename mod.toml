@@ -1,5 +1,5 @@
 name = "Leonida Outfitters"
-version = "2.4.1-pengvin.1"
+version = "2.4.1-pengvin.2"
 author = "SirReborn (unofficial PengVIn port)"
 description = "Adds 24,000+ clothing pieces, the 13-room Decor District store and its two vehicles, 2,800+ salon looks, 1,500+ tattoos, 537 world outfit locations, weapon-wheel Clothes page, Saved Outfits, shoulder holsters, and pause-menu Leonida Outfitters pages via ABI 1.8 read-only archive overlays."
 library = "libleonida_outfitters.so"
