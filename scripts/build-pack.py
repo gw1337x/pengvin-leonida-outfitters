@@ -485,8 +485,8 @@ def apply_linux_store_hooks(
                     c.store_job = proc
             finally:
                 sigterm_state["defer"] = False
-            if sigterm_state["pending"]:
-                raise SystemExit("STOPPED: interrupted by SIGTERM")
+                if sigterm_state["pending"]:
+                    raise SystemExit("STOPPED: interrupted by SIGTERM")
             if setup.GENTLE:
                 c.store_job.wait(3600)
         except (OSError, subprocess.TimeoutExpired) as e:
