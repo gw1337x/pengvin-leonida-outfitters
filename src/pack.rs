@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-pub const EXPECTED_PACK_VERSION: &str = "2.4.1";
+pub const EXPECTED_PACK_VERSION: &str = "2.4.2";
 pub const SUPPORTED_EDITIONS: &[&str] = &["immersive", "wardrobe-studio", "immersive-menu"];
 /// Config dropdown order (`0` = default `immersive-menu`).
 pub const EDITION_CHOICES: &[&str] = &["immersive-menu", "wardrobe-studio", "immersive"];
@@ -293,7 +293,7 @@ mod tests {
 
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.4.1","edition":"unknown-edition"}"#,
+            br#"{"version":"2.4.2","edition":"unknown-edition"}"#,
         )
         .unwrap();
         let err2 = discover_built_pack(&data, &modd).unwrap_err();
@@ -322,7 +322,7 @@ mod tests {
             fs::write(built.join("mods/rpf/script.rpf"), b"script").unwrap();
             fs::write(
                 built.join(".pengvin-pack.json"),
-                format!(r#"{{"version":"2.4.1","edition":"{edition}"}}"#),
+                format!(r#"{{"version":"2.4.2","edition":"{edition}"}}"#),
             )
             .unwrap();
             fs::write(modd.join("data/WorldOutfits_places.txt"), b"spot\n").unwrap();
@@ -350,7 +350,7 @@ mod tests {
         fs::create_dir_all(built.join("mods/rpf")).unwrap();
         fs::write(
             built.join(".pengvin-pack.json"),
-            br#"{"version":"2.4.1","edition":"immersive"}"#,
+            br#"{"version":"2.4.2","edition":"immersive"}"#,
         )
         .unwrap();
         fs::write(built.join("pack/wardrobe000/a.rpf"), b"x").unwrap();
@@ -380,10 +380,17 @@ sys.modules[spec.name] = bp
 spec.loader.exec_module(bp)
 
 fake_setup = scratch / "setup.py"
-fake_setup.write_text("import sys\nSELF_OK = sys.modules[__name__] is not None\n", encoding="utf-8")
+fake_setup.write_text(
+    "import os, sys\n"
+    "SELF_OK = sys.modules[__name__] is not None\n"
+    "def cnf(mods): return os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(mods)), 'cnf.exe'))\n",
+    encoding="utf-8",
+)
 loaded = bp.load_upstream_setup(fake_setup)
 assert loaded.SELF_OK is True
 assert sys.modules["setup"] is loaded
+assert loaded.cnf(None) is False
+assert loaded.cnf(str(scratch)) is False
 
 dest = scratch / "built"
 dest.mkdir()
@@ -477,12 +484,14 @@ assert got.is_file() and os.access(got, os.X_OK), f"not executable: {got}"
         fs::create_dir_all(modd.join("setup/tools/leonidastore/kit")).unwrap();
         fs::create_dir_all(modd.join("setup/tools/leonidastore/pkg")).unwrap();
         fs::create_dir_all(modd.join("setup/tools/leonidacars/recipe")).unwrap();
+        fs::create_dir_all(modd.join("setup/tools/topmodels")).unwrap();
         fs::create_dir_all(modd.join("setup/tools/psinw")).unwrap();
         fs::write(modd.join("setup/tools/studio/studio_add.py"), b"# studio\n").unwrap();
         fs::write(modd.join("setup/tools/storesign/sign_build.py"), b"# sign\n").unwrap();
         fs::write(modd.join("setup/tools/leonidastore/store_build.py"), b"# store\n").unwrap();
         fs::write(modd.join("setup/tools/leonidastore/pkg/win.pyd"), b"win").unwrap();
         fs::write(modd.join("setup/tools/leonidacars/cars.py"), b"# cars\n").unwrap();
+        fs::write(modd.join("setup/tools/topmodels/top_build.py"), b"# tops\n").unwrap();
         let fake_ws = modd.join("bin/wssign");
         fs::create_dir_all(fake_ws.parent().unwrap()).unwrap();
         fs::write(&fake_ws, b"#!/bin/sh\nexit 0\n").unwrap();
@@ -510,6 +519,7 @@ compile((view / "tools" / "leonidastore" / "store_build.py").read_text(encoding=
 for bin_name in ("signtrial.exe", "vehpack.exe"):
     exe = view / "tools" / "leonidacars" / bin_name
     assert exe.is_file() and os.access(exe, os.X_OK), f"missing {exe}"
+assert (view / "tools" / "topmodels" / "top_build.py").is_file() and not (view / "tools" / "topmodels").is_symlink()
 assert (view / "tools" / "psinw").is_symlink()
 "#;
         let out = std::process::Command::new("python3")
@@ -555,8 +565,9 @@ fake_setup.bag_models(c, str(scratch))
 fake_setup.npc_bags(c, str(scratch))
 fake_setup.models_whole(c, str(scratch))
 fake_setup.watch_models(c, str(scratch))
+fake_setup.top_models(c, str(scratch))
 fake_setup.studio_room(c, str(scratch))
-for name in ("bag_models.json", "npc_bags.json", "watch_models.json", "studio_room.json"):
+for name in ("bag_models.json", "npc_bags.json", "watch_models.json", "top_models.json", "studio_room.json"):
     assert json.loads((scratch / name).read_text(encoding="utf-8")) == {"data": 0, "common": 0}
 "#;
         let out = std::process::Command::new("python3")
@@ -657,6 +668,12 @@ for name in ("bag_models.json", "npc_bags.json", "watch_models.json", "studio_ro
             section.contains("With zeros nothing fits") && !section.contains("kRest"),
             "plugin/src/sectionbytes.inc in git MUST remain the public stub (LEONIDA_SECTIONBYTES_INC)"
         );
+        let salon_looks = fs::read_to_string(dir.join("salonlooks.inc")).expect("salonlooks.inc stub");
+        let salon_lines: Vec<&str> = salon_looks.lines().collect();
+        assert!(
+            salon_lines.len() == 2 && salon_lines[1].trim() == "0x00000000,",
+            "plugin/src/salonlooks.inc in git MUST remain the public 2-line stub (LEONIDA_SALONLOOKS_INC)"
+        );
         // Every C++ source including a private table MUST use angle brackets `<...>` so
         // `-I OUT_DIR/private_inc` wins ahead of `plugin/src/`.
         for entry in fs::read_dir(&dir).expect("read plugin/src") {
@@ -671,6 +688,7 @@ for name in ("bag_models.json", "npc_bags.json", "watch_models.json", "studio_ro
                 "wearkinds.inc",
                 "eyerows.inc",
                 "sectionbytes.inc",
+                "salonlooks.inc",
             ] {
                 let bad = format!("#include \"{inc}\"");
                 assert!(

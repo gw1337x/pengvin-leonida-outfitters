@@ -997,6 +997,7 @@ pub fn trigger_choicebox_global() {
 
 unsafe extern "C" {
     fn lo_tattoo_overlap_count() -> i32;
+    fn lo_salon_looks_count() -> i32;
     fn lo_set_key_binds(text: *const libc_c_char);
 }
 
@@ -1009,6 +1010,10 @@ pub fn set_key_binds(text: &str) {
 
 pub fn tattoo_overlap_count() -> i32 {
     unsafe { lo_tattoo_overlap_count() }
+}
+
+pub fn salon_looks_count() -> i32 {
+    unsafe { lo_salon_looks_count() }
 }
 
 #[cfg(test)]
@@ -1069,6 +1074,21 @@ mod tests {
             );
         } else {
             assert_eq!(count, 1, "public source build must use 4-line stub (kTattoos == 1)");
+        }
+    }
+
+    #[test]
+    fn salon_looks_table_matches_build_mode() {
+        let count = salon_looks_count();
+        let has_private = std::env::var_os("LEONIDA_SALONLOOKS_INC")
+            .is_some_and(|v| !v.is_empty());
+        if has_private {
+            assert!(
+                count >= 1000,
+                "expected full private salon looks table (>= 1000), got {count}"
+            );
+        } else {
+            assert_eq!(count, 1, "public source build must use 2-line stub (kSalonLooks len == 1)");
         }
     }
 

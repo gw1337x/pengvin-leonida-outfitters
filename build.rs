@@ -1,12 +1,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-const PRIVATE_TABLES: [(&str, &str); 5] = [
+const PRIVATE_TABLES: [(&str, &str); 6] = [
     ("LEONIDA_TATTOOOVERLAP_INC", "tattoooverlap.inc"),
     ("LEONIDA_SALONSLOTS_INC", "salonslots.inc"),
     ("LEONIDA_WEARKINDS_INC", "wearkinds.inc"),
     ("LEONIDA_EYEROWS_INC", "eyerows.inc"),
     ("LEONIDA_SECTIONBYTES_INC", "sectionbytes.inc"),
+    ("LEONIDA_SALONLOOKS_INC", "salonlooks.inc"),
 ];
 
 fn emit_rerun_tree(dir: &std::path::Path) {

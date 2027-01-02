@@ -11,6 +11,7 @@
 #include "homewardrobe.h"
 #include "instance.h"
 #include "lashsource.h"
+#include "listpace.h"
 #include "nativeshop.h"
 #include "nofill.h"
 #include "ownedindex.h"
@@ -80,7 +81,7 @@ void studioScriptMain() {
         pagemarks::load();
         updatecheck::start();
     }
-    ws::log("Leonida Outfitters 2.4.1 ready on build %u (PengVIn ABI 1.8, UiKit %s)",
+    ws::log("Leonida Outfitters 2.4.2 ready on build %u (PengVIn ABI 1.8, UiKit %s)",
             getGameVersion(), uiVersionString());
     for (;;) {
         PERF_TICK(kOwnedTick, ownedindex::tick());
@@ -110,6 +111,7 @@ void studioScriptMain() {
         PERF_TICK(kTakeOff, takeoff::tick());
         PERF_TICK(kWheelKeep, wheelkeep::tick());
         if (perf::optional()) PERF_TICK(kWornKits, wornkits::tick());
+        PERF_TICK(kListPace, listpace::tick());
         PERF_TICK(kWardrobeOpen, wardrobeopen::tick());
         PERF_TICK(kViewFix, viewfix::tick(salon::busy(), cfg::realSalonViews));
         if (perf::optional()) PERF_TICK(kRingView, ringview::tick());
@@ -154,6 +156,7 @@ extern "C" void lo_studio_on_shutdown(void) {
     wearany::onUnload(false);
     wornkits::onUnload(false);
     wardrobeopen::onUnload(false);
+    listpace::unload();
     lashsource::onUnload(false);
     holster::onUnload(false);
     salonwords::onUnload(false);

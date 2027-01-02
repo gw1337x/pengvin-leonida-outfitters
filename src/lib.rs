@@ -1,4 +1,4 @@
-//! Leonida Outfitters (unofficial PengVIn Linux port, v2.4.1, ABI v1.8).
+//! Leonida Outfitters (unofficial PengVIn Linux port, v2.4.2, ABI v1.8).
 //!
 //! - Uses PengVIn ABI v1.8 `host.files().overlay` to mount locally built `pack/wardrobe000` and
 //!   rebuilt archives (`common.rpf`, `data.rpf`, `script.rpf`) read-only without modifying the
@@ -413,12 +413,13 @@ impl NativeMod for LeonidaOutfitters {
                                 host.log(
                                     LogLevel::Info,
                                     &format!(
-                                        "Leonida Outfitters: runtime started (edition={}, studio={}, pages={}, world_outfits={}, tattoo_overlaps={})",
+                                        "Leonida Outfitters: runtime started (edition={}, studio={}, pages={}, world_outfits={}, tattoo_overlaps={}, salon_looks={})",
                                         built.meta.edition,
                                         nb.studio_active(),
                                         nb.pages_active(),
                                         nb.world_outfits_active(),
-                                        crate::bridge::tattoo_overlap_count()
+                                        crate::bridge::tattoo_overlap_count(),
+                                        crate::bridge::salon_looks_count()
                                     ),
                                 );
                                 bridge = Some(nb);
@@ -528,9 +529,9 @@ mod tests {
         BuiltPack {
             root: PathBuf::from("/tmp/fake-built"),
             meta: PackMeta {
-                version: "2.4.1".to_owned(),
+                version: "2.4.2".to_owned(),
                 edition: edition.to_owned(),
-                built_at: "2026-12-31T00:00:00Z".to_owned(),
+                built_at: "2027-01-01T00:00:00Z".to_owned(),
             },
             overlays: vec![OverlayEntry {
                 target: "pack/wardrobe000".to_owned(),
@@ -655,9 +656,9 @@ mod tests {
     #[test]
     fn runtime_plan_starts_studio_runtime_on_every_edition_and_gates_pages() {
         let meta = |edition: &str| PackMeta {
-            version: "2.4.1".to_owned(),
+            version: "2.4.2".to_owned(),
             edition: edition.to_owned(),
-            built_at: "2026-12-31T00:00:00Z".to_owned(),
+            built_at: "2027-01-01T00:00:00Z".to_owned(),
         };
 
         // Plain `immersive`: studio runtime (payoutfix, ownedindex, etc.) MUST run, pages OFF.

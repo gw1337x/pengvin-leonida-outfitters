@@ -14,7 +14,7 @@ namespace perf {
 enum Place : uint16_t {
     kOwnedTick, kPayout, kUnlockRepair, kUi, kShop, kPagePieces, kPauseRow, kChoiceBox, kSalon, kTattoo,
     kTattooStudio, kRealSalon, kStudio, kVault, kPhone, kStoreStaff, kStaffFiber, kStoreCars,
-    kRoom, kRoomAhead, kVest, kTakeOff, kWheelKeep, kWornKits, kWardrobeOpen, kViewFix, kRingView,
+    kRoom, kRoomAhead, kVest, kTakeOff, kWheelKeep, kWornKits, kListPace, kWardrobeOpen, kViewFix, kRingView,
     kBodyHide, kLashes, kSalonWords, kWearAny, kNoFill, kHolster, kClothesWheel, kAutoAdd,
     kSlotMove, kUpdateCheck, kLoad, kPageStep, kGuestStep, kPageLook, kScanHeaps, kScanNatives,
     kScanScripts, kPagePreload, kPageOpen, kPageTick, kPageCall, kOwnedBuild, kUiFrame,

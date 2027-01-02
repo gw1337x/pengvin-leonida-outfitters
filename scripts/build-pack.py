@@ -31,7 +31,7 @@ from pathlib import Path
 
 VICERPF_REPO = "https://github.com/0x000NULL/vicerpf.git"
 VICERPF_REV = "144a3d80cf8a8468e50ae70cc5b759322af81def"
-PACK_VERSION = "2.4.1"
+PACK_VERSION = "2.4.2"
 SUPPORTED_EDITIONS = ("immersive", "wardrobe-studio", "immersive-menu")
 WSSIGN_TOOLS = ("storesign", "bagmodels", "npcbags", "studio")
 
@@ -244,7 +244,7 @@ if os.name != "nt":
         site_dir = py_dir / "site"
         site_dir.mkdir(parents=True, exist_ok=True)
         (site_dir / "sitecustomize.py").write_text(
-            "import os, subprocess, sys\\n"
+            "import glob as _g, os, subprocess, sys\\n"
             "if os.name != 'nt':\\n"
             "    _orig_popen = subprocess.Popen.__init__\\n"
             "    def _popen_init(self, *args, **kwargs):\\n"
@@ -253,7 +253,19 @@ if os.name != "nt":
             "    subprocess.Popen.__init__ = _popen_init\\n"
             "_a = [x for x in sys.orig_argv[1:] if not x.startswith('-')]\\n"
             "if _a and _a[0].endswith('.py'):\\n"
-            "    sys.path.insert(0, os.path.dirname(os.path.abspath(_a[0])))\\n",
+            "    sys.path.insert(0, os.path.dirname(os.path.abspath(_a[0])))\\n"
+            f"_roots = ({{ns['W']!r}}, {{ns['G']!r}})\\n"
+            "_go = _g.glob\\n"
+            "def _glob(p, *a, **k):\\n"
+            "    if isinstance(p, str):\\n"
+            "        pn = p.replace('\\\\\\\\', '/')\\n"
+            "        for r in _roots:\\n"
+            "            rn = r.replace('\\\\\\\\', '/').rstrip('/')\\n"
+            "            if rn and (pn == rn or pn.startswith(rn + '/')):\\n"
+            "                p = _g.escape(p[:len(rn)]) + p[len(rn):]\\n"
+            "                break\\n"
+            "    return _go(p, *a, **k)\\n"
+            "_g.glob = _glob\\n",
             encoding="utf-8",
         )
         py_exe = Path(ns["PY"])
@@ -418,6 +430,12 @@ def stage_setup_view(
                     exe = dst / bin_name
                     shutil.copy2(wssign_bin, exe)
                     exe.chmod(0o755)
+            elif entry.is_dir() and entry.name == "topmodels":
+                shutil.copytree(
+                    entry,
+                    dst,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
             else:
                 dst.symlink_to(entry)
 
@@ -572,6 +590,9 @@ def apply_no_wssign_fallback(setup) -> None:
     setup.watch_models = lambda c, _m: Path(c.B("watch_models.json")).write_text(
         json.dumps({"data": 0, "common": 0}), encoding="utf-8"
     )
+    setup.top_models = lambda c, _m: Path(c.B("top_models.json")).write_text(
+        json.dumps({"data": 0, "common": 0}), encoding="utf-8"
+    )
     setup.studio_room = lambda c, _m: Path(c.B("studio_room.json")).write_text(
         json.dumps({"data": 0, "common": 0}), encoding="utf-8"
     )
@@ -589,6 +610,9 @@ def load_upstream_setup(setup_py: Path):
     sys.modules[spec.name] = mod
     sys.modules["ws_upstream_setup"] = mod
     spec.loader.exec_module(mod)
+    # Upstream 2.4.2 calls cnf(c.mods) unconditionally in step_pack(); PengVIn builds pass
+    # mods=None and never target Windows CNF 2.
+    mod.cnf = lambda _mods=None: False
     return mod
 
 
@@ -625,7 +649,7 @@ def main() -> None:
     default_data = Path.home() / ".local/share/PengVIn/mods/.pengvin/data/leonida-outfitters"
 
     ap = argparse.ArgumentParser(
-        description="Build Leonida Outfitters v2.4.1 archives locally for PengVIn ABI 1.8 overlay."
+        description="Build Leonida Outfitters v2.4.2 archives locally for PengVIn ABI 1.8 overlay."
     )
     ap.add_argument(
         "--title-dir",
@@ -709,6 +733,7 @@ def main() -> None:
         setup_view = stage_setup_view(setup_py.parent, work_dir, wssign_bin, store_python)
         setup.HERE = str(setup_view)
         setup.SIGN_TOOLS = str(setup_view / "tools" / "storesign")
+        setup.TOPS_DIR = str(setup_view / "tools" / "topmodels")
         setup.STORE_DIR = str(setup_view / "tools" / "leonidastore")
         setup.CARS_DIR = str(setup_view / "tools" / "leonidacars")
         has_store_assets = (setup_py.parent / "tools" / "leonidastore" / "store_build.py").is_file()

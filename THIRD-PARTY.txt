@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This unofficial PengVIn Linux port of **Leonida Outfitters** (`2.4.1`) preserves
+This unofficial PengVIn Linux port of **Leonida Outfitters** (`2.4.2`) preserves
 SirReborn's `LICENSE` and `TERMS.md` / `TERMS.txt` (with written permission in
 https://github.com/SirReborn/leonida-outfitters/issues/11) and includes or
 derives from the following third-party components:
@@ -53,8 +53,8 @@ derives from the following third-party components:
 
 6. **Upstream recipe, setup scripts, choice-box logos, and world outfit locations**
    - Fetched directly from SirReborn's official GitHub release zip
-     `leonida-outfitters-2.4.1.zip` by the PengVIn mod browser (SHA-256
+     `leonida-outfitters-2.4.2.zip` by the PengVIn mod browser (SHA-256
      verified; not re-hosted in this repository).
-   - Origin: `https://github.com/SirReborn/leonida-outfitters/releases/tag/v2.4.1`
+   - Origin: `https://github.com/SirReborn/leonida-outfitters/releases/tag/v2.4.2`
      (Copyright (c) 2026 SirReborn; see `TERMS.md` / `TERMS.txt` and
      `upstream-THIRD-PARTY.txt`).

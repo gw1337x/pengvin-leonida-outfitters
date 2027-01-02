@@ -1,6 +1,6 @@
 # Leonida Outfitters
 
-Wear what the NPCs wear in single-player story mode: **24,000+ clothing pieces**, **3,100 full outfits**, **2,800+ salon looks**, **1,500+ tattoos**, **230 handcrafted pieces**, and a custom **13-room flagship store in Decor District** — ported natively to Linux for PengVIn from **Leonida Outfitters v2.4.1** by **SirReborn**.
+Wear what the NPCs wear in single-player story mode: **24,000+ clothing pieces**, **3,100 full outfits**, **2,800+ salon looks**, **1,500+ tattoos**, **230 handcrafted pieces**, and a custom **13-room flagship store in Decor District** — ported natively to Linux for PengVIn from **Leonida Outfitters v2.4.2** by **SirReborn**.
 
 ## Highlights
 
@@ -51,4 +51,4 @@ python3 ~/.local/share/PengVIn/mods/leonida-outfitters/scripts/build-pack.py \
   --edition immersive-menu
 ```
 
-Source builds require Python 3.10+ with `python3-pil` and `python3-numpy` (for the Decor District store and vehicles), plus `git` and `cargo`. Per upstream's request, the public repository carries stubs for the five private data tables (`plugin/src/*.inc`); prebuilt releases include the author-provided tables.
+Source builds require Python 3.10+ with `python3-pil` and `python3-numpy` (for the Decor District store and vehicles), plus `git` and `cargo`. Per upstream's request, the public repository carries stubs for the six private data tables (`plugin/src/*.inc`); prebuilt releases include the author-provided tables.
